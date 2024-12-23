@@ -28,11 +28,17 @@ def pansharpen(output_dir, image_label):
     return pansharpened_output
 
 
-def reprojection(pansharp_image, output_dir, image_label):
+def reprojection(pansharp_image, shapefile, output_dir, image_label):
     """Reprojection in EPSG 2154 with Near method for resampling"""
-    reprojected_pansharp = os.path.join(output_dir, f"{image_label}_REPROJECTED_RGB.tif")
-    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -ot Int16 -t_srs EPSG:2154 {pansharp_image} {reprojected_pansharp}")
-    return reprojected_pansharp
+    reprojected_pansharp = os.path.join(output_dir, f"{image_label}_REPROJECTED_PANSHARP.tif")
+    reprojected_rgb = os.path.join(output_dir, f"{image_label}_REPROJECTED_RGB.tif")
+    reprojected_pan = os.path.join(output_dir, f"{image_label}_REPROJECTED_PAN.tif")
+    calibrated_rgb = os.path.join(output_dir, f"{image_label}_CALIBRATED_RGB.tif")
+    calibrated_pan = os.path.join(output_dir, f"{image_label}_CALIBRATED_PAN.tif")
+    run_command(f"gdalwarp -overwrite -cutline {shapefile} -crop_to_cutline -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {pansharp_image} {reprojected_pansharp}")
+    run_command(f"gdalwarp -overwrite -cutline {shapefile} -crop_to_cutline -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_rgb} {reprojected_rgb}")
+    run_command(f"gdalwarp -overwrite -cutline {shapefile} -crop_to_cutline -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_pan} {reprojected_pan}")
+    return reprojected_pansharp, reprojected_rgb, reprojected_pan
 
 def main(config_path):
     # Load configuration
@@ -40,6 +46,7 @@ def main(config_path):
         config = yaml.safe_load(f)
     
     image_labels = config['image']
+    shapefile = config['ze']
 
     for i in range(0, len(image_labels)):
         image_label = image_labels[i]
@@ -53,7 +60,8 @@ def main(config_path):
         # Processing steps
         pansharpened_image = pansharpen(output_dir_image, image_label) 
         
-        #reprojected_pansharp = reprojection(pansharpened_image, output_dir_image, image_label)
+        # Reprojection
+        reprojection(pansharpened_image,shapefile, output_dir_image, image_label)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Pre process SDGSAT images")

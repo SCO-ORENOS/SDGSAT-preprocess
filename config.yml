@@ -1,31 +1,19 @@
 # Configs to use as input in the preprocessing.py file
 
 # path to project directory where results and processed data will be saved
-project_dir: "./traitements/PREPROCESS_CHAIN"
+project_dir: "C:/Users/Tom/Documents/LaTelescop/SCO_ORENOS/traitements/PREPROCESS_CHAIN"
 
 # path to shapefile of the target zone
-ze: "./dept_haute_savoie_tampon_1km.shp"
+ze: "C:/Users/Tom/Documents/LaTelescop/SCO_ORENOS/ze/dept_haute_savoie_tampon_1km.shp"
 
 # path to the folder with images in this format : TARGET_FOLDER/NAME_IMAGE/IMAGES
-image_path: "./images"
+image_path: "C:/Users/Tom/Documents/LaTelescop/SCO_ORENOS/images"
 
-# Image name : processing of the images in 2 groups : col A & col B
+# Image name : 
 image:
-#  - KX10_GIU_20220306_E7.82_N46.48_202200100550_L4A
-#  - KX10_GIU_20220322_E7.94_N45.22_202200104789_L4A    
-#  - KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A
-#  - KX10_GIU_20231001_E7.33_N46.81_202300406028_L4A
-  - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A
-  - KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A
-
-# Colonne : A or B
-col: "B"
-
-
-#IMAGES :
-#KX10_GIU_20220306_E7.82_N46.48_202200100550_L4A_A
-#KX10_GIU_20220322_E7.94_N45.22_202200104789_L4A_A
-#KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A_A
-#KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
-#KX10_GIU_20231001_E7.33_N46.81_202300406028_L4A_A
-#KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B
+  - KX10_GIU_20220306_E7.82_N46.48_202200100550_L4A_A
+  - KX10_GIU_20220322_E7.94_N45.22_202200104789_L4A_A
+  - KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A_A
+  - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
+  - KX10_GIU_20231001_E7.33_N46.81_202300406028_L4A_A
+  - KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B

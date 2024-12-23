@@ -17,7 +17,7 @@ def run_command(command):
 def crop_images(path_rgb, path_pan, shapefile, output_dir, image_label):
     """Cropping the RGB and PAN images with Gdal Warp"""
     cropped_rgb = os.path.join(output_dir, f"{image_label}_CROPPED_RGB.tif")
-    cropped_pan = os.path.join(output_dir, f"{image_label}_CROPPED_PAN.tif") 
+    cropped_pan = os.path.join(output_dir, f"{image_label}_CROPPED_PAN.tif") #-crop_to_cutline
     run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata 0 {path_rgb} {cropped_rgb}")
     run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata 0 {path_pan} {cropped_pan}")
     return cropped_rgb, cropped_pan
@@ -67,8 +67,7 @@ def main(config_path):
 
     for i in range(0, len(image_labels)):
         image_label = image_labels[i]
-        image_col = config['col']
-        full_path = f'{image_path}/{image_label}/{image_label}_{image_col}_'
+        full_path = f'{image_path}/{image_label[:-2]}/{image_label}_'
         path_rgb = f'{full_path}RGB.tif'
         path_pan = f'{full_path}LH.tif'
         shapefile = config['ze']
@@ -82,7 +81,7 @@ def main(config_path):
         # Processing steps
         cropped_rgb, cropped_pan = crop_images(path_rgb, path_pan, shapefile, output_dir_image, image_label)
         denoised_rgb, denoised_pan = denoise_image(cropped_rgb, cropped_pan, output_dir_image, image_label)
-        calibrated_rgb, calibrated_pan = calibrate_images(denoised_rgb, denoised_pan, output_dir_image, image_label)
+        calibrate_images(denoised_rgb, denoised_pan, output_dir_image, image_label)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Pre process SDGSAT images")
