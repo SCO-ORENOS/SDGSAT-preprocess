@@ -15,29 +15,32 @@ def run_command(command):
         exit(1)
 
 def pansharpen(output_dir, image_label):
-    """Performs pansharpening using GDAL."""
+    """Performs pansharpening using GDAL with bilinear resampling."""
     pansharpened_output = os.path.join(output_dir, f"{image_label}_PANSHARPENED.tif")
     temp_file = "tmp.tif"
     calibrated_rgb = os.path.join(output_dir, f"{image_label}_CALIBRATED_RGB.tif")
     calibrated_pan = os.path.join(output_dir, f"{image_label}_CALIBRATED_PAN.tif")
-    run_command(f"gdal_pansharpen -spat_adjust intersection -threads ALL_CPUS -r cubic {calibrated_pan} {calibrated_rgb} {temp_file}")
-    run_command(f'gdalwarp -srcnodata "0 0 0" -dstalpha -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES {temp_file} {pansharpened_output}')
+    run_command(f"gdal_pansharpen -spat_adjust intersection -threads ALL_CPUS -r bilinear {calibrated_pan} {calibrated_rgb} {temp_file}")
+    run_command(f'gdalwarp -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES {temp_file} {pansharpened_output}')
     run_command(f"gdal_edit -ro -stats {pansharpened_output}")
     run_command(f"gdaladdo -ro --config COMPRESS_OVERVIEW DEFLATE --config PREDICTOR_OVERVIEW 2 --config NUM_THREADS ALL_CPUS {pansharpened_output}")
     os.remove(temp_file)
     return pansharpened_output
 
 
-def reprojection(pansharp_image, shapefile, output_dir, image_label):
+def reprojection(pansharp_image, shapefile, output_dir_image_fin, output_dir_image_inter, image_label):
     """Reprojection in EPSG 2154 with Near method for resampling"""
-    reprojected_pansharp = os.path.join(output_dir, f"{image_label}_REPROJECTED_PANSHARP.tif")
-    reprojected_rgb = os.path.join(output_dir, f"{image_label}_REPROJECTED_RGB.tif")
-    reprojected_pan = os.path.join(output_dir, f"{image_label}_REPROJECTED_PAN.tif")
-    calibrated_rgb = os.path.join(output_dir, f"{image_label}_CALIBRATED_RGB.tif")
-    calibrated_pan = os.path.join(output_dir, f"{image_label}_CALIBRATED_PAN.tif")
-    run_command(f"gdalwarp -overwrite -cutline {shapefile} -crop_to_cutline -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {pansharp_image} {reprojected_pansharp}")
-    run_command(f"gdalwarp -overwrite -cutline {shapefile} -crop_to_cutline -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_rgb} {reprojected_rgb}")
-    run_command(f"gdalwarp -overwrite -cutline {shapefile} -crop_to_cutline -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_pan} {reprojected_pan}")
+    reprojected_pansharp = os.path.join(output_dir_image_fin, f"{image_label}_REPROJECTED_PANSHARP.tif")
+    reprojected_rgb = os.path.join(output_dir_image_fin, f"{image_label}_REPROJECTED_RGB.tif")
+    reprojected_pan = os.path.join(output_dir_image_fin, f"{image_label}_REPROJECTED_PAN.tif")
+    calibrated_rgb = os.path.join(output_dir_image_inter, f"{image_label}_CALIBRATED_RGB.tif")
+    calibrated_pan = os.path.join(output_dir_image_inter, f"{image_label}_CALIBRATED_PAN.tif")
+    run_command(f"gdalwarp -dstnodata -9999 -cutline {shapefile} -crop_to_cutline -tr 10 10 -tap -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {pansharp_image} {reprojected_pansharp}")
+    run_command(f"gdal_edit -ro -stats {reprojected_pansharp}")
+    run_command(f"gdalwarp -dstnodata -9999 -cutline {shapefile} -crop_to_cutline -tr 40 40 -tap -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_rgb} {reprojected_rgb}")
+    run_command(f"gdal_edit -ro -stats {reprojected_rgb}")
+    run_command(f"gdalwarp -dstnodata -9999 -cutline {shapefile} -crop_to_cutline -tr 10 10 -tap -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_pan} {reprojected_pan}")
+    run_command(f"gdal_edit -ro -stats {reprojected_pan}")
     return reprojected_pansharp, reprojected_rgb, reprojected_pan
 
 def main(config_path):
@@ -54,14 +57,18 @@ def main(config_path):
         os.makedirs(output_dir, exist_ok=True)
         
         #create directory
-        output_dir_image = os.path.join(output_dir, image_label)
-        os.makedirs(output_dir_image, exist_ok=True)
+        output_dir_image_inter = os.path.join(output_dir, image_label, "output_intermediaires")
+        os.makedirs(output_dir_image_inter, exist_ok=True)
         
         # Processing steps
-        pansharpened_image = pansharpen(output_dir_image, image_label) 
+        pansharpened_image = pansharpen(output_dir_image_inter, image_label) 
+
+        #create directory
+        output_dir_image_fin = os.path.join(output_dir, image_label, "output_finaux")
+        os.makedirs(output_dir_image_fin, exist_ok=True)
         
         # Reprojection
-        reprojection(pansharpened_image,shapefile, output_dir_image, image_label)
+        reprojection(pansharpened_image,shapefile, output_dir_image_fin, output_dir_image_inter, image_label)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Pre process SDGSAT images")

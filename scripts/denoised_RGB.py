@@ -18,10 +18,11 @@ def load_image(image_path):
         image = dataset.read()
         image_transform = dataset.transform
         crs = dataset.crs
+        nodata = dataset.nodata  # Get NoData value
         profile = dataset.profile
-    return image, image_transform, crs, profile
+    return image, image_transform, crs, nodata, profile
 
-def save_image(image, output_path, transform, crs, count):
+def save_image(image, output_path, transform, crs, count, nodata):
     """
     Save an image to a file.
 
@@ -30,6 +31,7 @@ def save_image(image, output_path, transform, crs, count):
     :param transform: Affine transformation of the image.
     :param crs: Coordinate reference system of the image.
     :param count: Number of bands in the image.
+    :param nodata: NoData value to set in the output.
     """
     with rasterio.open(
         output_path,
@@ -41,6 +43,7 @@ def save_image(image, output_path, transform, crs, count):
         dtype=image.dtype,
         crs=crs,
         transform=transform,
+        nodata=nodata,  # Set NoData value
         compress='lzw'
     ) as dst:
         if count == 1:
@@ -91,22 +94,25 @@ def manage_nodata(img: np.ndarray, meta: dict, nodata: float = None) -> tuple: #
     mask = ~((img == nodata).sum(axis=0, dtype=np.ubyte) == 3)
     return img, nodata, mask
 
-def remove_dark_current_noise(image, threshold_rad):
+def remove_dark_current_noise(image, threshold_rad, valid_pixels):
     """
     Suppression du bruit basé sur un seuil.
 
     :param image: Input image array.
     :param threshold_rad: Threshold value.
+    :param valid_pixels: exclude nodata value.
     :return: Cleaned image array.
     """
-    cleaned_image = np.where(image > threshold_rad, 1, 0)
+    cleaned_image = np.where((image > threshold_rad) & valid_pixels, 1, 0)
     return cleaned_image
 
-def remove_isolated_noise(binary_image, threshold_neighbors=1): 
+def remove_isolated_noise(binary_image, nodata, valid_pixels, threshold_neighbors=1): 
     """
     Removes isolated pixels based on neighbor counts using convolution.
     
     :param binary_image: Input binary image (2D numpy array).
+    :param valid_pixels: exclude nodata value.
+    :param nodata: nodata value from the RGB image
     :param threshold_neighbors: Minimum number of neighbors to retain a pixel.
     :return: Processed binary image.
     """
@@ -114,6 +120,7 @@ def remove_isolated_noise(binary_image, threshold_neighbors=1):
     kernel[1, 1] = 0  # Exclude the center pixel
     neighbor_count = convolve2d(binary_image, kernel, mode="same", boundary="fill", fillvalue=0)
     filtered_image = np.where((binary_image == 1) & (neighbor_count >= threshold_neighbors), 1, 0)
+    filtered_image[~valid_pixels] = nodata
     return filtered_image
     
 def rgb_cleaned_image(rgb_image, binary_image):
@@ -129,28 +136,33 @@ def rgb_cleaned_image(rgb_image, binary_image):
         final_rgb[i] = np.where(binary_image > 0, rgb_image[i], 1)
     return final_rgb
 
-def denoise_sdg_sat_images_with_radiance(threshold_rad, rgb_path, output_path):
+def denoise_sdg_sat_images_with_radiance(threshold_rad, rgb_path, output_path, output_path_mask):
     """
     Denoise SDGSAT images by applying a series of image processing steps based on the radiance.
 
     :param rgb_path: Path to the input RGB image file 
-    :param output_path: Path to save the outputs (cleaned RGB image and others)
+    :param output_path: Path to save the output denoised image
     :param threshold_rad: Threshold value for binarization of the RGB image
+    :param output_path_mask: Path to save the output mask
     """
-    rgb_image, transform, crs, profile = load_image(rgb_path)
+    rgb_image, transform, crs, nodata, profile = load_image(rgb_path)
+    valid_pixels = (rgb_image[0] != nodata)
     rad_tot = rgb_rad_to_grays(rgb_image, profile)
-    cleaned_image = remove_dark_current_noise(rad_tot, threshold_rad)
-    binary_rad_cleaned = remove_isolated_noise(cleaned_image)
+    cleaned_image = remove_dark_current_noise(rad_tot, threshold_rad, valid_pixels)
+    binary_rad_cleaned = remove_isolated_noise(cleaned_image, nodata, valid_pixels)
 
     # Extract the light information of the RGB bands and remove the noise in the dark areas 
     final_rgb = rgb_cleaned_image(rgb_image, binary_rad_cleaned)
+    final_rgb[rgb_image == nodata] = nodata
 
-    save_image(final_rgb, output_path,  transform, crs, 3)
+    save_image(final_rgb, output_path,  transform, crs, 3, nodata)
+    save_image(binary_rad_cleaned, output_path_mask, transform, crs, 1, nodata)
     
 
 if __name__ == "__main__":
     denoise_sdg_sat_images_with_radiance(
         threshold_rad=5, 
         rgb_path = sys.argv[1], 
-        output_path = sys.argv[2]
+        output_path = sys.argv[2],
+        output_path_mask=sys.argv[3],
     )

@@ -18,8 +18,8 @@ def crop_images(path_rgb, path_pan, shapefile, output_dir, image_label):
     """Cropping the RGB and PAN images with Gdal Warp"""
     cropped_rgb = os.path.join(output_dir, f"{image_label}_CROPPED_RGB.tif")
     cropped_pan = os.path.join(output_dir, f"{image_label}_CROPPED_PAN.tif") #-crop_to_cutline
-    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata 0 {path_rgb} {cropped_rgb}")
-    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata 0 {path_pan} {cropped_pan}")
+    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata -9999 {path_rgb} {cropped_rgb}")
+    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata -9999 {path_pan} {cropped_pan}")
     return cropped_rgb, cropped_pan
 
     
@@ -30,9 +30,15 @@ def denoise_image(imput_rgb, input_pan, output_dir, image_label):
     Script for PAN : apply threshold to both bands LH / PH (3), remove isolated pixels, buffer the light area, apply the mask
     """
     denoised_rgb = os.path.join(output_dir, f"{image_label}_DENOISED_RGB.tif")
+    base, ext = os.path.splitext(denoised_rgb)
+    mask_rgb = base.replace('RGB', 'MASK_RGB') + ext
+
     denoised_pan = os.path.join(output_dir, f"{image_label}_DENOISED_PAN.tif")
-    run_command(f"python scripts/denoised_RGB.py {imput_rgb} {denoised_rgb}")
-    run_command(f"python scripts/denoised_PAN.py {input_pan} {denoised_pan}")
+    base, ext = os.path.splitext(denoised_pan)
+    mask_pan = base.replace('PAN', 'MASK_PAN') + ext
+
+    run_command(f"python scripts/denoised_RGB.py {imput_rgb} {denoised_rgb} {mask_rgb}")
+    run_command(f"python scripts/denoised_PAN.py {input_pan} {denoised_pan} {mask_pan}")
     return denoised_rgb, denoised_pan
 
 def calibrate_images(denoised_rgb, denoised_pan, output_dir, image_label):
@@ -44,15 +50,15 @@ def calibrate_images(denoised_rgb, denoised_pan, output_dir, image_label):
     R   0.00001354      0.0000136754
     G   0.00000507      0.000006084
     B   0.0000099253    0.0000099253
+
+    Multiplication by 10^5 to transform the radiance W/m2/sr/μm in nW\cm\sr\μm
     """
     calibrated_rgb = os.path.join(output_dir, f"{image_label}_CALIBRATED_RGB.tif")
     calibrated_pan = os.path.join(output_dir, f"{image_label}_CALIBRATED_PAN.tif")
     temp_file = "tmp.tif"
     # Calibration commands
-    run_command(f'otbcli_BandMathX -il {denoised_rgb} -out {calibrated_rgb}"?&gdal:co:COMPRESS=DEFLATE&gdal:co:PREDICTOR=2" -exp "im1b1>1?im1b1*0.00001354+0.0000136754:0;im1b2>1?im1b2*0.00000507+0.000006084:0;im1b3>1?im1b3*0.0000099253+0.0000099253:0"')
-    #run_command(f'otbcli_BandMathX -il {temp_file} -out {calibrated_rgb}"?&gdal:co:COMPRESS=DEFLATE&gdal:co:PREDICTOR=2" -exp "im1b1==0 ? 0 : im1b1*10^5 ; im1b2==0 ? 0 : im1b2*10^5 ; im1b3==0 ? 0 : im1b3*10^5"')    
-    #os.remove(temp_file)
-    run_command(f'otbcli_BandMathX -il {denoised_pan} -out {temp_file} -exp "im1b1>1?(im1b1*0.00008832+0.0000167808):0;im1b2>1?(im1b2*0.00008757+0.0000183897):0"')
+    run_command(f'otbcli_BandMathX -il {denoised_rgb} -out {calibrated_rgb}"?&gdal:co:COMPRESS=DEFLATE&gdal:co:PREDICTOR=2" -exp "im1b1>1?(im1b1*0.00001354+0.0000136754)*10^5:0;im1b2>1?(im1b2*0.00000507+0.000006084)*10^5:0;im1b3>1?(im1b3*0.0000099253+0.0000099253)*10^5:0"')
+    run_command(f'otbcli_BandMathX -il {denoised_pan} -out {temp_file} -exp "im1b1>1?(im1b1*0.00008832+0.0000167808)*10^5:0;im1b2>1?(im1b2*0.00008757+0.0000183897)*10^5:0"')
     run_command(f'otbcli_BandMathX -il {temp_file} -out {calibrated_pan}"?&gdal:co:COMPRESS=DEFLATE&gdal:co:PREDICTOR=2" -exp "im1b1*0.5+im1b2*0.5"')
     os.remove(temp_file)
     return calibrated_rgb, calibrated_pan
@@ -75,7 +81,7 @@ def main(config_path):
         os.makedirs(output_dir, exist_ok=True)
 
         #create directory
-        output_dir_image = os.path.join(output_dir, image_label)
+        output_dir_image = os.path.join(output_dir, image_label, "output_intermediaires")
         os.makedirs(output_dir_image)
 
         # Processing steps
