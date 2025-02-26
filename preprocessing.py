@@ -71,6 +71,7 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
     spatial_ref = osr.SpatialReference()
     spatial_ref.ImportFromWkt(raster_ds.GetProjection())
     raster_ds = None
+    # Reproject ROI layer to image SRS in order to get correct BBOX
     epsg = f"EPSG:{spatial_ref.GetAttrValue('AUTHORITY', 1)}"
     run_command(f"ogr2ogr -t_srs {epsg} roi.gpkg {vector}")
 
