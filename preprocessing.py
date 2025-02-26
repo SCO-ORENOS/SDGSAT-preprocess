@@ -7,7 +7,7 @@
 # License: GPLv3
 # Version: 0.3
 #
-# Usage: python preprocessing.py [-c --config-file "file.yml"] [-d --delete-tmp]
+# Usage: python preprocessing.py [--config-file FILEPATH] [--delete-tmp]
 ############################################################################
 
 import argparse
@@ -163,7 +163,8 @@ def pan_denoise(pan: np.ndarray, threshold: int = PAN_THRESHOLD) -> tuple[np.nda
 
 def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
     """
-    Calibration of the RGB and PAN images with GDAL Calc with the formula : L = DN * Gain + Bias
+    Calibration of the RGB and PAN images with Numpy
+    Using the following formula : L = DN * Gain + Bias
     Force a value of 1 for black (image background) and 0 for nodata
     Multiply by 10^5 to transform radiance from W/m2/sr/μm to nW/cm/sr/μm
     """
@@ -236,7 +237,6 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
 def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
     """
     Performs pansharpening using GDAL with bilinear resampling
-
     This script is currently unavailable in GDAL python API
     """
     pansharp_output = Path(f"{image_label}_PXS.tif")
