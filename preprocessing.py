@@ -102,7 +102,7 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
 
 def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
     """Crop RGB and PAN images to vector layer extent using GDAL Translate"""
-    projwin = get_projwin_intersection(shape, rgb)
+    projwin = get_projwin_intersection(shape, pan)
 
     cropped_rgb = Path(f"{image_label}_RGB_CROPPED.tif")
     # print(f"GDAL Translate crop image {rgb}")
