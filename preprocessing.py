@@ -1,144 +1,344 @@
 #!/usr/bin/env python3
+############################################################################
+# SDGSAT-1 Preprocessing: crop -> denoise -> calib -> pansharp -> reproj
+#
+# Authors: Tom Brunelle, Vincent Delbar / La TeleScop
+# Date: 2025-02-26
+# License: MIT
+# Version: 0.2
+#
+# Usage: python preprocessing.py [-c --config "file.yml"] [-d --delete-tmp]
+############################################################################
 
-import os
-import subprocess
 import argparse
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
 import yaml
+from osgeo import gdal, ogr, osr
+from tqdm import tqdm
 
-def run_command(command):
-    """Executes a shell command"""
-    try:
-        print(f"Running: {command}")
-        subprocess.run(command, check=True, shell=True)
-    except subprocess.CalledProcessError as e:
-        print(f"Error: {e}")
-        exit(1)
+gdal.UseExceptions()
 
-def crop_images(path_rgb, path_pan, shapefile, output_dir, image_label):
-    """Cropping the RGB and PAN images with Gdal Warp"""
-    cropped_rgb = os.path.join(output_dir, f"{image_label}_CROPPED_RGB.tif")
-    cropped_pan = os.path.join(output_dir, f"{image_label}_CROPPED_PAN.tif") #-crop_to_cutline
-    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata -9999 {path_rgb} {cropped_rgb}")
-    run_command(f"gdalwarp -overwrite -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -cutline {shapefile} -ot Int16 -dstnodata -9999 {path_pan} {cropped_pan}")
+PARENT_DIR = Path(__file__).parent
+DEFAULT_CONFIG = PARENT_DIR / "config.yml"
+SCRIPTS_DIR = PARENT_DIR / "scripts"
+
+COMPRESS = ["COMPRESS=LZW", "PREDICTOR=2"]
+COMPRESS_STR = " ".join([f"-co {option}" for option in COMPRESS])
+
+NODATA = 0
+
+# Reprojection params for the final images
+SRS = "EPSG:2154"
+RESAMPLING_ALG = "near"
+
+# Calibration values = {Band : (Gain, Bias)}
+CALIB_RGB = {
+    1: (0.0000102744, 0.0000099253),  # R
+    2: (0.0000041779, 0.0000060840),  # G
+    3: (0.0000070119, 0.0000136754),  # B
+}
+CALIB_PAN = {
+    1: (0.0000674154, 0.0000167808),  # PL
+    2: (0.0000643698, 0.0000183897),  # PH
+}
+# Last update: 2025-02-25
+
+
+def run_command(command: str):
+    """Print and execute a shell command with return error code checking"""
+    # print(f"Running command in subprocess: {command}")
+    subprocess.run(command, shell=True, check=True, env={"CPL_LOG": "GDAL_CPL.log"})
+
+
+def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
+    """Compute projwin from intersection of vector extent and raster extent"""
+
+    # Open raster and get GeoTransform
+    raster_ds = gdal.Open(raster, gdal.GA_ReadOnly)
+    gt = raster_ds.GetGeoTransform()
+    xsize, ysize = raster_ds.RasterXSize, raster_ds.RasterYSize
+    spatial_ref = osr.SpatialReference()
+    spatial_ref.ImportFromWkt(raster_ds.GetProjection())
+    raster_ds = None
+    epsg = f"EPSG:{spatial_ref.GetAttrValue('AUTHORITY', 1)}"
+    run_command(f"ogr2ogr -t_srs {epsg} roi.gpkg {vector}")
+
+    # Open vector and get extent
+    vector_ds = ogr.Open("roi.gpkg")
+    vector_layer = vector_ds.GetLayer()
+    vector_extent = vector_layer.GetExtent()  # (minX, maxX, minY, maxY)
+    vector_ds = None
+
+    # Compute raster extent
+    raster_min_x = gt[0]
+    raster_max_y = gt[3]
+    raster_max_x = gt[0] + gt[1] * xsize
+    raster_min_y = gt[3] + gt[5] * ysize  # gt[5] is negative
+
+    # Compute intersection (ensure correct min/max order)
+    ulx = max(raster_min_x, vector_extent[0])  # Upper Left X
+    uly = min(raster_max_y, vector_extent[3])  # Upper Left Y
+    lrx = min(raster_max_x, vector_extent[1])  # Lower Right X
+    lry = max(raster_min_y, vector_extent[2])  # Lower Right Y
+
+    # Ensure valid intersection
+    if ulx >= lrx or lry >= uly:
+        raise ValueError("No valid intersection between raster and vector extents!")
+
+    return [ulx, uly, lrx, lry]
+
+
+def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
+    """Crop RGB and PAN images to vector layer extent using GDAL Translate"""
+    projwin = get_projwin_intersection(shape, rgb)
+
+    cropped_rgb = Path(f"{image_label}_RGB_CROPPED.tif")
+    # print(f"GDAL Translate crop image {rgb}")
+    gdal.Translate(
+        cropped_rgb,
+        rgb,
+        projWin=projwin,
+        creationOptions=COMPRESS + ["PHOTOMETRIC=RGB"],
+    )
+
+    cropped_pan = Path(f"{image_label}_PAN_CROPPED.tif")
+    # print(f"GDAL Translate crop image {pan}")
+    gdal.Translate(
+        cropped_pan,
+        pan,
+        projWin=projwin,
+        creationOptions=COMPRESS,
+    )
+
     return cropped_rgb, cropped_pan
 
-    
-def denoise_image(imput_rgb, input_pan, output_dir, image_label):
+
+# TODO: merge "scripts/" here, drop functions manage_nodata etc.
+def denoise(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
     """
     Denoising the PAN and RGB images
-    Script for RGB : transform in grayscale radiance, apply threshold (5), remove isolated pixels, apply the mask
-    Script for PAN : apply threshold to both bands LH / PH (3), remove isolated pixels, buffer the light area, apply the mask
+    Script for RGB :
+        - transform in grayscale radiance
+        - apply threshold (5)
+        - remove isolated pixels
+        - mask
+    Script for PAN :
+        - apply threshold to both bands LH / PH (3)
+        - remove isolated pixels
+        - buffer the light area
+        - mask
     """
-    denoised_rgb = os.path.join(output_dir, f"{image_label}_DENOISED_RGB.tif")
-    base, ext = os.path.splitext(denoised_rgb)
-    mask_rgb = base.replace('RGB', 'MASK_RGB') + ext
+    denoised_rgb = Path(f"{image_label}_RGB_DENOISED.tif")
+    mask_rgb = Path(f"{image_label}_RGB_NOISE_MASK.tif")
+    run_command(f"python {SCRIPTS_DIR}/denoised_RGB.py {rgb} {denoised_rgb} {mask_rgb}")
 
-    denoised_pan = os.path.join(output_dir, f"{image_label}_DENOISED_PAN.tif")
-    base, ext = os.path.splitext(denoised_pan)
-    mask_pan = base.replace('PAN', 'MASK_PAN') + ext
+    denoised_pan = Path(f"{image_label}_PAN_DENOISED.tif")
+    mask_pan = Path(f"{image_label}_PAN_NOISE_MASK.tif")
+    run_command(f"python {SCRIPTS_DIR}/denoised_PAN.py {pan} {denoised_pan} {mask_pan}")
 
-    run_command(f"python scripts/denoised_RGB.py {imput_rgb} {denoised_rgb} {mask_rgb}")
-    run_command(f"python scripts/denoised_PAN.py {input_pan} {denoised_pan} {mask_pan}")
     return denoised_rgb, denoised_pan
 
-def calibrate_images(denoised_rgb, denoised_pan, output_dir, image_label):
+
+def calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with GDAL Calc with the formula : L = DN * Gain + Bias
-    Band     Gain           Bias
-    PL  0.00008832      0.0000167808
-    PH  0.00008757      0.0000183897
-    R   0.00001354      0.0000136754
-    G   0.00000507      0.000006084
-    B   0.0000099253    0.0000099253
-
-    Multiplication by 10^5 to transform the radiance W/m2/sr/μm in nW\cm\sr\μm
+    Force a value of 1 for black (image background) and 0 for nodata
+    Multiply by 10^5 to transform radiance from W/m2/sr/μm to nW/cm/sr/μm
     """
-    calibrated_rgb = os.path.join(output_dir, f"{image_label}_CALIBRATED_RGB.tif")
-    calibrated_pan = os.path.join(output_dir, f"{image_label}_CALIBRATED_PAN.tif")
-    # Calibration commands
-    #run_command(f'otbcli_BandMathX -il {denoised_rgb} -out {calibrated_rgb}"?&gdal:co:COMPRESS=DEFLATE&gdal:co:PREDICTOR=2" -exp "im1b1>1?(im1b1*0.00001354+0.0000136754)*10^5:0;im1b2>1?(im1b2*0.00000507+0.000006084)*10^5:0;im1b3>1?(im1b3*0.0000099253+0.0000099253)*10^5:0"')
-    run_command(f'gdal_calc -A {denoised_rgb} --A_band=1 --outfile=bande1.tif --calc="where((A>1), ((A*0.00001354 + 0.0000136754) * 10**5), 0)"  --co="COMPRESS=DEFLATE" --co="PREDICTOR=2"  --NoDataValue=-9999 --type="Float32" ')
-    run_command(f'gdal_calc -A {denoised_rgb} --A_band=2 --outfile=bande2.tif --calc="where((A>1), ((A*0.00000507 + 0.000006084) * 10**5), 0)"  --co="COMPRESS=DEFLATE" --co="PREDICTOR=2"  --NoDataValue=-9999 --type="Float32"')
-    run_command(f'gdal_calc -A {denoised_rgb} --A_band=3 --outfile=bande3.tif --calc="where((A>1), ((A*0.0000099253 + 0.0000099253) * 10**5), 0)"  --co="COMPRESS=DEFLATE" --co="PREDICTOR=2"  --NoDataValue=-9999 --type="Float32"')
-    run_command(f'gdal_merge -ot Float32 -separate -o {calibrated_rgb} -co "COMPRESS=DEFLATE" -co "PREDICTOR=2" bande1.tif bande2.tif bande3.tif -a_nodata -9999')
-    files_to_delete = ["bande1.tif","bande2.tif","bande3.tif"]
-    for file_path in files_to_delete:
-        os.remove(file_path)
 
-    run_command(f'gdal_calc -A {denoised_pan} --A_band=1 --outfile=bande1.tif --calc="where((A>1), ((A*0.00008832 + 0.0000167808) * 10**5), 0)" --co="COMPRESS=DEFLATE" --co="PREDICTOR=2" --NoDataValue=-9999 --type="Float32"')
-    run_command(f'gdal_calc -A {denoised_pan} --A_band=2 --outfile=bande2.tif --calc="where((A>1), ((A*0.00008757 + 0.0000183897) * 10**5), 0)" --co="COMPRESS=DEFLATE" --co="PREDICTOR=2" --NoDataValue=-9999 --type="Float32"')
-    run_command(f'gdal_calc -A bande1.tif -B bande2.tif --outfile={calibrated_pan} --calc="(A*0.5 + B*0.5)" --co="COMPRESS=DEFLATE" --co="PREDICTOR=2" --NoDataValue=-9999 --type="Float32"')
-    files_to_delete = ["bande1.tif","bande2.tif"]
-    for file_path in files_to_delete:
-        os.remove(file_path)
-    #run_command(f'otbcli_BandMathX -il {denoised_pan} -out {temp_file} -exp "im1b1>1?(im1b1*0.00008832+0.0000167808)*10^5:0;im1b2>1?(im1b2*0.00008757+0.0000183897)*10^5:0"')
-    #run_command(f'otbcli_BandMathX -il {temp_file} -out {calibrated_pan}"?&gdal:co:COMPRESS=DEFLATE&gdal:co:PREDICTOR=2" -exp "im1b1*0.5+im1b2*0.5"')
-    #os.remove(temp_file)
-    return calibrated_rgb, calibrated_pan
+    dtype = gdal.GDT_Float32
+    driver = gdal.GetDriverByName("GTiff")
+
+    # print(f"Numpy compute absolute band calibration of image {rgb}")
+    ds_rgb = gdal.Open(str(rgb), gdal.GA_ReadOnly)
+    nbands = ds_rgb.RasterCount
+    assert nbands == len(CALIB_RGB), "RGB band count does not match calib values dict"
+
+    # Prepare output RGB dataset
+    calib_rgb = Path(f"{image_label}_RGB_CALIBRATED.tif")
+    cols, rows = ds_rgb.RasterXSize, ds_rgb.RasterYSize
+    options = COMPRESS + ["PHOTOMETRIC=RGB"]
+    out_ds_rgb = driver.Create(
+        str(calib_rgb), cols, rows, nbands, dtype, options=options
+    )
+    out_ds_rgb.SetGeoTransform(ds_rgb.GetGeoTransform())
+    out_ds_rgb.SetProjection(ds_rgb.GetProjection())
+
+    # Compute and write each calibrated band one by one
+    bands_rgb = ds_rgb.ReadAsArray().astype(np.float32)
+    nodata_mask = (bands_rgb.sum(axis=0) == 0).astype(bool)
+    for bn, (gain, bias) in CALIB_RGB.items():
+        # Numpy array index starts at 0, and gdal band index starts at 1
+        array = np.where(
+            bands_rgb[bn - 1] > 1, (bands_rgb[bn - 1] * gain + bias) * 1e5, 1
+        )
+        # Force 1 as min band value, since 0 is reserved for nodata
+        array = np.where(array < 1, 1, array)
+        # Reset pixels to 0 outside of image extent
+        array = np.where(nodata_mask, NODATA, array)
+        out_band = out_ds_rgb.GetRasterBand(bn)
+        out_band.WriteArray(array)
+        out_band.SetNoDataValue(NODATA)
+    # Always close GDAL datasets !
+    ds_rgb, out_ds_rgb = None, None
+
+    # print(f"Numpy compute absolute band calibration of image {pan}")
+    ds_pan = gdal.Open(str(pan), gdal.GA_ReadOnly)
+
+    # Prepare output PAN dataset
+    calib_pan = Path(f"{image_label}_PAN_CALIBRATED.tif")
+    cols, rows = ds_pan.RasterXSize, ds_pan.RasterYSize
+    out_ds_pan = driver.Create(str(calib_pan), cols, rows, 1, dtype, options=COMPRESS)
+    out_ds_pan.SetGeoTransform(ds_pan.GetGeoTransform())
+    out_ds_pan.SetProjection(ds_pan.GetProjection())
+
+    # Compute mean of PAN calibrated PL and PH bands
+    bands_pan = ds_pan.ReadAsArray().astype(np.float32)
+    nodata_mask = (bands_pan.sum(axis=0) == 0).astype(bool)
+    bands_calib_pan = np.zeros_like(bands_pan)
+    for bn, (gain, bias) in CALIB_PAN.items():
+        array = np.where(
+            bands_pan[bn - 1] > 1, (bands_pan[bn - 1] * gain + bias) * 1e5, 1
+        )
+        bands_calib_pan[bn - 1] = np.where(nodata_mask, 0, array)
+    arr_mean = np.mean(bands_calib_pan, axis=0)
+    # Write array to dataset
+    out_ds_pan.GetRasterBand(1).WriteArray(arr_mean)
+    out_ds_pan.GetRasterBand(1).SetNoDataValue(NODATA)
+    # Always close GDAL datasets !
+    ds_pan, out_ds_pan = None, None
+
+    return calib_rgb, calib_pan
 
 
-def pansharpen(calibrated_rgb, calibrated_pan, output_dir, image_label):
-    """Performs pansharpening using GDAL with bilinear resampling."""
-    pansharpened_output = os.path.join(output_dir, f"{image_label}_PANSHARP.tif")
-    temp_file = "tmp.tif"
-    run_command(f"gdal_pansharpen -nodata -9999 -spat_adjust intersection -threads ALL_CPUS -r bilinear {calibrated_pan} {calibrated_rgb} {temp_file}")
-    run_command(f'gdalwarp -dstnodata -9999 -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES {temp_file} {pansharpened_output}')
-    run_command(f"gdal_edit -ro -stats {pansharpened_output}")
-    run_command(f"gdaladdo -ro --config COMPRESS_OVERVIEW DEFLATE --config PREDICTOR_OVERVIEW 2 --config NUM_THREADS ALL_CPUS {pansharpened_output}")
-    os.remove(temp_file)
-    return pansharpened_output
+def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
+    """
+    Performs pansharpening using GDAL with bilinear resampling
 
-def reprojection(pansharp_image, shapefile, output_dir_image_fin, output_dir_image_inter, image_label):
-    """Reprojection in EPSG 2154 with Near method for resampling"""
-    reprojected_pansharp = os.path.join(output_dir_image_fin, f"{image_label}_REPROJECTED_PANSHARP.tif")
-    reprojected_rgb = os.path.join(output_dir_image_fin, f"{image_label}_REPROJECTED_RGB.tif")
-    reprojected_pan = os.path.join(output_dir_image_fin, f"{image_label}_REPROJECTED_PAN.tif")
-    calibrated_rgb = os.path.join(output_dir_image_inter, f"{image_label}_CALIBRATED_RGB.tif")
-    calibrated_pan = os.path.join(output_dir_image_inter, f"{image_label}_CALIBRATED_PAN.tif") #-crop_to_cutline 
-    run_command(f"gdalwarp -dstnodata -9999 -cutline {shapefile} -tr 10 10 -tap -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {pansharp_image} {reprojected_pansharp}")
-    run_command(f"gdal_edit -ro -stats {reprojected_pansharp}")
-    run_command(f"gdalwarp -dstnodata -9999 -cutline {shapefile} -tr 40 40 -tap -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_rgb} {reprojected_rgb}")
-    run_command(f"gdal_edit -ro -stats {reprojected_rgb}")
-    run_command(f"gdalwarp -dstnodata -9999 -cutline {shapefile} -tr 10 10 -tap -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES -r near -t_srs EPSG:2154 {calibrated_pan} {reprojected_pan}")
-    run_command(f"gdal_edit -ro -stats {reprojected_pan}")
-    return reprojected_pansharp, reprojected_rgb, reprojected_pan
+    This script is currently unavailable in GDAL python API
+    """
+    pansharp_output = Path(f"{image_label}_PXS.tif")
+    options = " -spat_adjust intersection -threads ALL_CPUS"
+    options += f" -r bilinear -nodata {NODATA} {COMPRESS_STR} -co PHOTOMETRIC=RGB"
+    run_command(f"gdal_pansharpen.py -q {options} {pan} {rgb} {pansharp_output}")
+    run_command(f"gdal_edit.py -ro -stats {pansharp_output}")
 
-def main(config_path):
+    return pansharp_output
+
+
+def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
+    """Reprojection with forced target resolution and clip / crop to cutline"""
+
+    # print(f"GDAL Warp reproject image {image}")
+    out_file = out_dir / (image.stem + "_REPROJECTED.tif")
+    is_pxs = image.stem.endswith("_PXS")
+    gdal.Warp(
+        str(out_file),
+        str(image),
+        format="GTiff",
+        outputType=gdal.GDT_UInt16,
+        dstAlpha=is_pxs,
+        dstNodata=None if is_pxs else NODATA,
+        dstSRS=SRS,
+        xRes=res,
+        yRes=res,
+        targetAlignedPixels=True,
+        resampleAlg=RESAMPLING_ALG,
+        cutlineDSName=str(cutline),
+        cropToCutline=True,
+        multithread=True,
+        creationOptions=COMPRESS,
+    )
+    run_command(f"gdal_edit.py -ro -stats {out_file}")
+    if is_pxs:
+        config = "--config COMPRESS_OVERVIEW LZW --config PREDICTOR_OVERVIEW 2"
+        run_command(f"gdaladdo -q -ro {config} {out_file}")
+    return out_file
+
+
+def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
+    product_dir = images_dir / label[:-2]
+    if not product_dir.exists():
+        raise FileNotFoundError(f"Config error: {product_dir} does not exist")
+
+    full_path = product_dir / label
+    rgb = Path(f"{full_path}_RGB.tif")
+    pan = Path(f"{full_path}_LH.tif")
+    if not rgb.exists() or not pan.exists():
+        raise FileNotFoundError(f"Missing images in {product_dir}")
+
+    return rgb, pan
+
+
+def main(config_file: str, delete_tmp: bool = True):
+    """Main process: crop -> denoise -> calib -> pansharp -> reproj"""
+
     # Load configuration
-    with open(config_path, 'r') as f:
+    with open(config_file, "r") as f:
         config = yaml.safe_load(f)
-    
-    image_path = config['image_path']
-    image_labels = config['image']
 
-    for i in range(0, len(image_labels)):
-        image_label = image_labels[i]
-        full_path = f'{image_path}/{image_label[:-2]}/{image_label}_'
-        path_rgb = f'{full_path}RGB.tif'
-        path_pan = f'{full_path}LH.tif'
-        shapefile = config['ze']
-        output_dir = config['project_dir']
-        os.makedirs(output_dir, exist_ok=True)
+    try:
+        project_dir = Path(config["project_dir"])
+        roi = Path(config["region_of_interest"])
+        images_dir = Path(config["images_dir"])
+    except TypeError as e:
+        raise SystemExit(f"Missing values in config file {config_file}") from e
 
-        #create directory
-        output_dir_image_inter = os.path.join(output_dir, image_label, "output_intermediaires")
-        os.makedirs(output_dir_image_inter)
+    project_dir.mkdir(parents=True, exist_ok=True)
+    if not roi.exists():
+        raise FileNotFoundError(f"Missing vector layer {roi}")
 
-        # Processing steps
-        cropped_rgb, cropped_pan = crop_images(path_rgb, path_pan, shapefile, output_dir_image_inter, image_label)
-        denoised_rgb, denoised_pan = denoise_image(cropped_rgb, cropped_pan, output_dir_image_inter, image_label)
-        calibrated_rgb, calibrated_pan = calibrate_images(denoised_rgb, denoised_pan, output_dir_image_inter, image_label)
-        pansharpened_image = pansharpen(calibrated_rgb, calibrated_pan, output_dir_image_inter, image_label)
+    image_labels = config["products"]
+    if not image_labels:
+        raise ValueError("Missing images to process in config file")
 
-        #create directory
-        output_dir_image_fin = os.path.join(output_dir, image_label, "output_finaux")
-        os.makedirs(output_dir_image_fin, exist_ok=True)
-        
-        # Reprojection
-        reprojection(pansharpened_image,shapefile, output_dir_image_fin, output_dir_image_inter, image_label)
+    for label in (pbar := tqdm(image_labels, disable=False)):
+        # print(f"Processing image {label}")
+        pbar.set_postfix_str(label)
+
+        # Create output directory and tmp for intermediate images
+        out_dir = project_dir / label
+        tmp_dir = out_dir / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        # Exec script in tmp dir in order to use relative paths
+        os.chdir(tmp_dir)
+
+        rgb, pan = get_images_path(images_dir, label)
+
+        # Main steps, write output to "label/tmp"
+        rgb, pan = crop(rgb, pan, roi, label)
+        rgb, pan = denoise(rgb, pan, label)
+        rgb, pan = calibrate(rgb, pan, label)
+        pxs = pansharpen(rgb, pan, label)
+
+        # Reproject and write to absolute path in "out_dir"
+        reproject(rgb, out_dir, roi, 40)
+        reproject(pan, out_dir, roi, 10)
+        reproject(pxs, out_dir, roi, 10)
+
+        # Clean files
+        if delete_tmp:
+            shutil.rmtree(tmp_dir)
+        # print("\n")
+
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Pre process SDGSAT images")
-    parser.add_argument("--config", "-cf", required=True, help="Path to the configuration file")
-    args = parser.parse_args()
-    main(args.config)
+    parser = argparse.ArgumentParser(description="Preprocess SDGSAT-1 images")
+    parser.add_argument(
+        "--config-file",
+        "-c",
+        default=DEFAULT_CONFIG,
+        help="Path for configuration (default to config.yml next to this script))",
+    )
+    parser.add_argument(
+        "--delete-tmp",
+        "-d",
+        action="store_true",
+        help="Only keep final reprojected images",
+    )
+    main(**vars(parser.parse_args()))
