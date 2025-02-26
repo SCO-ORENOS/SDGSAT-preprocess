@@ -1,16 +1,16 @@
-# Configs to use as input in the preprocessing.py file
+### Configuration for preprocessing.py
 
-# path to project directory where results and processed data will be saved
-project_dir: "C:/Users/Tom/Documents/LaTelescop/SCO_ORENOS/traitements/PREPROCESS_CHAIN"
+# Where processed data will be saved
+project_dir:
 
-# path to shapefile of the target zone
-ze: "C:/Users/Tom/Documents/LaTelescop/SCO_ORENOS/ze/dept_haute_savoie_tampon_1km.shp"
+# Path to vector layer of the study area
+region_of_interest:
 
-# path to the folder with images in this format : TARGET_FOLDER/NAME_IMAGE/IMAGES
-image_path: "C:/Users/Tom/Documents/LaTelescop/SCO_ORENOS/images"
+# Directory with extracted SDSGAT zip files (expect tree like images_dir/product/rgb.tif)
+images_dir:
 
-# Image name : 
-image:
+# List of products to process (filter unusable images, or sometimes only A or B is within ROI)
+products:
   - KX10_GIU_20220306_E7.82_N46.48_202200100550_L4A_A
   - KX10_GIU_20220322_E7.94_N45.22_202200104789_L4A_A
   - KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A_A
