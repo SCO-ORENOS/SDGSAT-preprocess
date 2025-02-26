@@ -23,8 +23,6 @@ from osgeo import gdal, ogr, osr
 from tqdm import tqdm
 
 gdal.UseExceptions()
-os.environ["CPL_DEBUG"] = "1"
-os.environ["CPL_LOG"] = "/tmp/cpl.log"
 
 PARENT_DIR = Path(__file__).parent
 DEFAULT_CONFIG = PARENT_DIR / "config.yml"
@@ -60,7 +58,7 @@ COMPRESS_STR = " ".join([f"-co {option}" for option in COMPRESS])
 def run_command(command: str):
     """Print and execute a shell command with return error code checking"""
     # print(f"Running command in subprocess: {command}")
-    subprocess.run(command, shell=True, check=True) #, env={"CPL_LOG": "GDAL_CPL.log"})
+    subprocess.run(command, shell=True, check=True, env={"CPL_LOG": "GDAL_CPL.log"})
 
 
 def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
