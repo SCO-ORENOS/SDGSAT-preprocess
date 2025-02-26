@@ -44,9 +44,8 @@ CALIB_PAN = {
 }
 # Last update: 2025-02-25
 
+# Final images
 NODATA = 0
-
-# Reprojection params for the final images
 SRS = "EPSG:2154"
 RESAMPLING_ALG = "near"
 
@@ -101,31 +100,23 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
 
 def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
     """Crop RGB and PAN images to vector layer extent using GDAL Translate"""
+
     projwin = get_projwin_intersection(shape, pan)
 
-    cropped_rgb = Path(f"{image_label}_RGB_CROPPED.tif")
     # print(f"GDAL Translate crop image {rgb}")
-    gdal.Translate(
-        cropped_rgb,
-        rgb,
-        projWin=projwin,
-        creationOptions=COMPRESS + ["PHOTOMETRIC=RGB"],
-    )
-
-    cropped_pan = Path(f"{image_label}_PAN_CROPPED.tif")
+    out_rgb = Path(f"{image_label}_RGB_CROPPED.tif")
+    options = COMPRESS + ["PHOTOMETRIC=RGB"]
+    gdal.Translate(out_rgb, rgb, projWin=projwin, creationOptions=options)
     # print(f"GDAL Translate crop image {pan}")
-    gdal.Translate(
-        cropped_pan,
-        pan,
-        projWin=projwin,
-        creationOptions=COMPRESS,
-    )
+    out_pan = Path(f"{image_label}_PAN_CROPPED.tif")
+    gdal.Translate(out_pan, pan, projWin=projwin, creationOptions=COMPRESS)
 
-    return cropped_rgb, cropped_pan
+    return out_rgb, out_pan
 
 
 def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.ndarray:
     """Removes isolated pixels based on neighbor counts using convolution"""
+
     kernel = np.ones((3, 3), dtype=int)  # 3x3 neighborhood
     kernel[1, 1] = 0  # Exclude the center pixel
     count_neighbors = scipy.signal.convolve2d(bin_image, kernel, mode="same")
@@ -135,14 +126,17 @@ def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.
 
 def rgb_denoise(rgb: np.ndarray, threshold: int = RGB_THRESHOLD) -> tuple[np.ndarray]:
     """Denoise RGB, transform to grayscale, apply threshold, remove isolated pixels"""
+
     # Check where all bands are nodata (SDGSAT nodata is 0)
     nodata_mask = (rgb.sum(axis=0) == 0).astype(bool)
+    # Compute grayscale aka brightness
     weights = np.array(RGB_WEIGHTS, dtype=np.float32)
     weights = np.expand_dims(weights, (1, 2))
     grayscale = np.multiply(weights, rgb).sum(axis=0)
+    # Mask
     valid_pixels = np.where((grayscale > threshold) & ~nodata_mask, 1, 0)
     valid_pixels = remove_isolated_pixels(valid_pixels)
-    # Set to one outside of valid pixels mask
+    # Set to one outside of valid pixel mask
     rgb = np.where(valid_pixels, rgb, 1)
 
     return rgb, nodata_mask
@@ -150,6 +144,7 @@ def rgb_denoise(rgb: np.ndarray, threshold: int = RGB_THRESHOLD) -> tuple[np.nda
 
 def pan_denoise(pan: np.ndarray, threshold: int = PAN_THRESHOLD) -> tuple[np.ndarray]:
     """Denoising PAN: apply threshold to both bands LH / PH, remove isolated pixels"""
+
     # Check where all bands are nodata (SDGSAT nodata is 0)
     nodata_mask = (pan.sum(axis=0) == 0).astype(bool)
     for i in range(2):
@@ -186,15 +181,13 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     out_ds_rgb.SetProjection(ds_rgb.GetProjection())
 
     # Compute and write each calibrated band one by one
-    bands_rgb = ds_rgb.ReadAsArray().astype(np.float32)
+    data = ds_rgb.ReadAsArray().astype(np.float32)
     # Always close GDAL datasets !
     ds_rgb = None
-    bands_rgb, nodata_mask = rgb_denoise(bands_rgb)
+    data, nodata_mask = rgb_denoise(data)
     for bn, (gain, bias) in CALIB_RGB.items():
         # Numpy array index starts at 0, and gdal band index starts at 1
-        array = np.where(
-            bands_rgb[bn - 1] > 1, (bands_rgb[bn - 1] * gain + bias) * 1e5, 1
-        )
+        array = np.where(data[bn - 1] > 1, (data[bn - 1] * gain + bias) * 1e5, 1)
         # Force 1 as min band value, since 0 is reserved for nodata
         array = np.where(array < 1, 1, array)
         # Reset pixels to 0 outside of image extent
@@ -215,18 +208,15 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     out_ds_pan.SetProjection(ds_pan.GetProjection())
 
     # For PAN compute mean of calibrated PL and PH bands
-    bands_pan = ds_pan.ReadAsArray().astype(np.float32)
+    data = ds_pan.ReadAsArray().astype(np.float32)
     ds_pan = None
-    # Drop "HDR" band
-    bands_pan = np.delete(bands_pan, 2, axis=0)
-    bands_rgb, nodata_mask = pan_denoise(bands_pan)
+    data = np.delete(data, 2, axis=0)  # drop "HDR" band
+    data, nodata_mask = pan_denoise(data)
     for bn, (gain, bias) in CALIB_PAN.items():
-        array = np.where(
-            bands_pan[bn - 1] > 1, (bands_pan[bn - 1] * gain + bias) * 1e5, 1
-        )
-        bands_pan[bn - 1] = np.where(nodata_mask, 0, array)
+        array = np.where(data[bn - 1] > 1, (data[bn - 1] * gain + bias) * 1e5, 1)
+        data[bn - 1] = np.where(nodata_mask, NODATA, array)
+    arr_mean = np.mean(data, axis=0)
 
-    arr_mean = np.mean(bands_pan, axis=0)
     out_ds_pan.GetRasterBand(1).WriteArray(arr_mean)
     out_ds_pan.GetRasterBand(1).SetNoDataValue(NODATA)
     out_ds_pan = None
@@ -235,10 +225,8 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
 
 
 def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
-    """
-    Performs pansharpening using GDAL with bilinear resampling
-    This script is currently unavailable in GDAL python API
-    """
+    """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
+
     pansharp_output = Path(f"{image_label}_PXS.tif")
     options = " -spat_adjust intersection -threads ALL_CPUS"
     options += f" -r bilinear -nodata {NODATA} {COMPRESS_STR} -co PHOTOMETRIC=RGB"
@@ -278,7 +266,34 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     return out_file
 
 
+def read_config(config_file: str):
+    """Load configuration and raises errors if needed"""
+
+    with open(config_file, "r") as f:
+        config = yaml.safe_load(f)
+
+    try:
+        project_dir = Path(config["project_dir"])
+        roi = Path(config["region_of_interest"])
+        images_dir = Path(config["images_dir"])
+    except TypeError as e:
+        raise SystemExit(f"Missing values in config file {config_file}") from e
+
+    project_dir.mkdir(parents=True, exist_ok=True)
+    if not images_dir.exists():
+        raise FileNotFoundError("Missing images directory")
+    if not roi.exists():
+        raise FileNotFoundError(f"Missing vector layer {roi}")
+    image_labels = config["products"]
+    if not image_labels:
+        raise ValueError("Missing images to process in config file")
+
+    return project_dir, roi, images_dir, image_labels
+
+
 def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
+    """Search images based on labels and raise error if not found"""
+
     product_dir = images_dir / label[:-2]
     if not product_dir.exists():
         raise FileNotFoundError(f"Config error: {product_dir} does not exist")
@@ -295,24 +310,7 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
 def main(config_file: str, delete_tmp: bool = True):
     """Main process: crop -> denoise -> calib -> pansharp -> reproj"""
 
-    # Load configuration
-    with open(config_file, "r") as f:
-        config = yaml.safe_load(f)
-
-    try:
-        project_dir = Path(config["project_dir"])
-        roi = Path(config["region_of_interest"])
-        images_dir = Path(config["images_dir"])
-    except TypeError as e:
-        raise SystemExit(f"Missing values in config file {config_file}") from e
-
-    project_dir.mkdir(parents=True, exist_ok=True)
-    if not roi.exists():
-        raise FileNotFoundError(f"Missing vector layer {roi}")
-
-    image_labels = config["products"]
-    if not image_labels:
-        raise ValueError("Missing images to process in config file")
+    project_dir, roi, images_dir, image_labels = read_config(config_file)
 
     for label in (pbar := tqdm(image_labels, disable=False)):
         # print(f"Processing image {label}")
