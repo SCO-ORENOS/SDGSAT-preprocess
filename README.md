@@ -1,11 +1,12 @@
-# SDGSAT-radiometric-process
+# SDGSAT-1 preprocessing script
+
 Traitements pour la suppression du bruit, la calibration radiométrique et le pansharpening des images SDGSAT
 
 ## Utilisation
 
 ```bash
-git clone https://github.com/SCO-ORENOS/SDGSAT-radiometric-process.git
-cd SDGSAT-radiometric-process
+git clone https://github.com/SCO-ORENOS/SDGSAT-preprocess.git
+cd SDGSAT-preprocess
 
 conda create -f environment.yml
 conda activate orenos
