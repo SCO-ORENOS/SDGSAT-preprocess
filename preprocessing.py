@@ -180,9 +180,7 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     out_rgb = Path(f"{image_label}_RGB_CALIBRATED.tif")
     cols, rows = ds_rgb.RasterXSize, ds_rgb.RasterYSize
     options = COMPRESS + ["PHOTOMETRIC=RGB"]
-    out_ds_rgb = driver.Create(
-        str(out_rgb), cols, rows, nbands, dtype, options=options
-    )
+    out_ds_rgb = driver.Create(str(out_rgb), cols, rows, nbands, dtype, options=options)
     out_ds_rgb.SetGeoTransform(ds_rgb.GetGeoTransform())
     out_ds_rgb.SetProjection(ds_rgb.GetProjection())
 
