@@ -24,8 +24,7 @@ from tqdm import tqdm
 
 gdal.UseExceptions()
 
-PARENT_DIR = Path(__file__).parent
-DEFAULT_CONFIG = PARENT_DIR / "config.yml"
+DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
 
 # For RGB to grayscale transform
 RGB_WEIGHTS = (0.2989, 0.587, 0.114)
