@@ -133,14 +133,14 @@ def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.
     return mask
 
 
-def rgb_denoise(rgb: np.ndarray) -> tuple[np.ndarray]:
+def rgb_denoise(rgb: np.ndarray, threshold: int = RGB_THRESHOLD) -> tuple[np.ndarray]:
     """Denoise RGB, transform to grayscale, apply threshold, remove isolated pixels"""
     # Check where all bands are nodata (SDGSAT nodata is 0)
     nodata_mask = (rgb.sum(axis=0) == 0).astype(bool)
     weights = np.array(RGB_WEIGHTS, dtype=np.float32)
     weights = np.expand_dims(weights, (1, 2))
     grayscale = np.multiply(weights, rgb).sum(axis=0)
-    valid_pixels = np.where((grayscale > RGB_THRESHOLD) & ~nodata_mask, 1, 0)
+    valid_pixels = np.where((grayscale > threshold) & ~nodata_mask, 1, 0)
     valid_pixels = remove_isolated_pixels(valid_pixels)
     # Set to one outside of valid pixels mask
     rgb = np.where(valid_pixels, rgb, 1)
@@ -148,12 +148,12 @@ def rgb_denoise(rgb: np.ndarray) -> tuple[np.ndarray]:
     return rgb, nodata_mask
 
 
-def pan_denoise(pan: np.ndarray) -> tuple[np.ndarray]:
+def pan_denoise(pan: np.ndarray, threshold: int = PAN_THRESHOLD) -> tuple[np.ndarray]:
     """Denoising PAN: apply threshold to both bands LH / PH, remove isolated pixels"""
     # Check where all bands are nodata (SDGSAT nodata is 0)
     nodata_mask = (pan.sum(axis=0) == 0).astype(bool)
     for i in range(2):
-        valid_pixels = np.where((pan[i] > PAN_THRESHOLD) & ~nodata_mask, 1, 0)
+        valid_pixels = np.where((pan[i] > threshold) & ~nodata_mask, 1, 0)
         valid_pixels = remove_isolated_pixels(valid_pixels)
         # Set to one outside of valid pixels mask
         pan[i] = np.where(valid_pixels, pan[i], 1)
