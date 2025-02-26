@@ -1,0 +1,11 @@
+name: orenos
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.10
+  - gdal>=3.8
+  # TODO: drop rasterio when denoise scripts are merged
+  - rasterio
+  - scipy
+  - pyyaml
+  - tqdm
