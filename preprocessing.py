@@ -4,7 +4,7 @@
 #
 # Authors: Tom Brunelle, Vincent Delbar / La TeleScop
 # Date: 2025-02-26
-# License: MIT
+# License: GPLv3
 # Version: 0.3
 #
 # Usage: python preprocessing.py [-c --config-file "file.yml"] [-d --delete-tmp]
