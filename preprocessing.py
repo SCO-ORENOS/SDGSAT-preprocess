@@ -5,9 +5,9 @@
 # Authors: Tom Brunelle, Vincent Delbar / La TeleScop
 # Date: 2025-02-26
 # License: MIT
-# Version: 0.2
+# Version: 0.3
 #
-# Usage: python preprocessing.py [-c --config "file.yml"] [-d --delete-tmp]
+# Usage: python preprocessing.py [-c --config-file "file.yml"] [-d --delete-tmp]
 ############################################################################
 
 import argparse
@@ -17,24 +17,23 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import scipy
 import yaml
 from osgeo import gdal, ogr, osr
 from tqdm import tqdm
 
 gdal.UseExceptions()
+os.environ["CPL_DEBUG"] = "1"
+os.environ["CPL_LOG"] = "/tmp/cpl.log"
 
 PARENT_DIR = Path(__file__).parent
 DEFAULT_CONFIG = PARENT_DIR / "config.yml"
-SCRIPTS_DIR = PARENT_DIR / "scripts"
 
-COMPRESS = ["COMPRESS=LZW", "PREDICTOR=2"]
-COMPRESS_STR = " ".join([f"-co {option}" for option in COMPRESS])
-
-NODATA = 0
-
-# Reprojection params for the final images
-SRS = "EPSG:2154"
-RESAMPLING_ALG = "near"
+# For RGB to grayscale transform
+RGB_WEIGHTS = (0.2989, 0.587, 0.114)
+# Value to filter noise
+RGB_THRESHOLD = 5  # after grayscale conversion
+PAN_THRESHOLD = 4
 
 # Calibration values = {Band : (Gain, Bias)}
 CALIB_RGB = {
@@ -48,11 +47,20 @@ CALIB_PAN = {
 }
 # Last update: 2025-02-25
 
+NODATA = 0
+
+# Reprojection params for the final images
+SRS = "EPSG:2154"
+RESAMPLING_ALG = "near"
+
+COMPRESS = ["COMPRESS=LZW", "PREDICTOR=2"]
+COMPRESS_STR = " ".join([f"-co {option}" for option in COMPRESS])
+
 
 def run_command(command: str):
     """Print and execute a shell command with return error code checking"""
     # print(f"Running command in subprocess: {command}")
-    subprocess.run(command, shell=True, check=True, env={"CPL_LOG": "GDAL_CPL.log"})
+    subprocess.run(command, shell=True, check=True) #, env={"CPL_LOG": "GDAL_CPL.log"})
 
 
 def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
@@ -118,33 +126,44 @@ def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
     return cropped_rgb, cropped_pan
 
 
-# TODO: merge "scripts/" here, drop functions manage_nodata etc.
-def denoise(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
-    """
-    Denoising the PAN and RGB images
-    Script for RGB :
-        - transform in grayscale radiance
-        - apply threshold (5)
-        - remove isolated pixels
-        - mask
-    Script for PAN :
-        - apply threshold to both bands LH / PH (3)
-        - remove isolated pixels
-        - buffer the light area
-        - mask
-    """
-    denoised_rgb = Path(f"{image_label}_RGB_DENOISED.tif")
-    mask_rgb = Path(f"{image_label}_RGB_NOISE_MASK.tif")
-    run_command(f"python {SCRIPTS_DIR}/denoised_RGB.py {rgb} {denoised_rgb} {mask_rgb}")
-
-    denoised_pan = Path(f"{image_label}_PAN_DENOISED.tif")
-    mask_pan = Path(f"{image_label}_PAN_NOISE_MASK.tif")
-    run_command(f"python {SCRIPTS_DIR}/denoised_PAN.py {pan} {denoised_pan} {mask_pan}")
-
-    return denoised_rgb, denoised_pan
+def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.ndarray:
+    """Removes isolated pixels based on neighbor counts using convolution"""
+    kernel = np.ones((3, 3), dtype=int)  # 3x3 neighborhood
+    kernel[1, 1] = 0  # Exclude the center pixel
+    count_neighbors = scipy.signal.convolve2d(bin_image, kernel, mode="same")
+    mask = np.where((bin_image == 1) & (count_neighbors >= max_neighbors), 1, 0)
+    return mask
 
 
-def calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
+def rgb_denoise(rgb: np.ndarray) -> tuple[np.ndarray]:
+    """Denoise RGB, transform to grayscale, apply threshold, remove isolated pixels"""
+    # Check where all bands are nodata (SDGSAT nodata is 0)
+    nodata_mask = (rgb.sum(axis=0) == 0).astype(bool)
+    weights = np.array(RGB_WEIGHTS, dtype=np.float32)
+    weights = np.expand_dims(weights, (1, 2))
+    grayscale = np.multiply(weights, rgb).sum(axis=0)
+    valid_pixels = np.where((grayscale > RGB_THRESHOLD) & ~nodata_mask, 1, 0)
+    valid_pixels = remove_isolated_pixels(valid_pixels)
+    # Set to one outside of valid pixels mask
+    rgb = np.where(valid_pixels, rgb, 1)
+
+    return rgb, nodata_mask
+
+
+def pan_denoise(pan: np.ndarray) -> tuple[np.ndarray]:
+    """Denoising PAN: apply threshold to both bands LH / PH, remove isolated pixels"""
+    # Check where all bands are nodata (SDGSAT nodata is 0)
+    nodata_mask = (pan.sum(axis=0) == 0).astype(bool)
+    for i in range(2):
+        valid_pixels = np.where((pan[i] > PAN_THRESHOLD) & ~nodata_mask, 1, 0)
+        valid_pixels = remove_isolated_pixels(valid_pixels)
+        # Set to one outside of valid pixels mask
+        pan[i] = np.where(valid_pixels, pan[i], 1)
+
+    return pan, nodata_mask
+
+
+def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with GDAL Calc with the formula : L = DN * Gain + Bias
     Force a value of 1 for black (image background) and 0 for nodata
@@ -154,24 +173,26 @@ def calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
     dtype = gdal.GDT_Float32
     driver = gdal.GetDriverByName("GTiff")
 
-    # print(f"Numpy compute absolute band calibration of image {rgb}")
+    # print(f"Numpy denoise and compute absolute band calibration of image {rgb}")
     ds_rgb = gdal.Open(str(rgb), gdal.GA_ReadOnly)
     nbands = ds_rgb.RasterCount
     assert nbands == len(CALIB_RGB), "RGB band count does not match calib values dict"
 
     # Prepare output RGB dataset
-    calib_rgb = Path(f"{image_label}_RGB_CALIBRATED.tif")
+    out_rgb = Path(f"{image_label}_RGB_CALIBRATED.tif")
     cols, rows = ds_rgb.RasterXSize, ds_rgb.RasterYSize
     options = COMPRESS + ["PHOTOMETRIC=RGB"]
     out_ds_rgb = driver.Create(
-        str(calib_rgb), cols, rows, nbands, dtype, options=options
+        str(out_rgb), cols, rows, nbands, dtype, options=options
     )
     out_ds_rgb.SetGeoTransform(ds_rgb.GetGeoTransform())
     out_ds_rgb.SetProjection(ds_rgb.GetProjection())
 
     # Compute and write each calibrated band one by one
     bands_rgb = ds_rgb.ReadAsArray().astype(np.float32)
-    nodata_mask = (bands_rgb.sum(axis=0) == 0).astype(bool)
+    # Always close GDAL datasets !
+    ds_rgb = None
+    bands_rgb, nodata_mask = rgb_denoise(bands_rgb)
     for bn, (gain, bias) in CALIB_RGB.items():
         # Numpy array index starts at 0, and gdal band index starts at 1
         array = np.where(
@@ -184,36 +205,36 @@ def calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
         out_band = out_ds_rgb.GetRasterBand(bn)
         out_band.WriteArray(array)
         out_band.SetNoDataValue(NODATA)
-    # Always close GDAL datasets !
-    ds_rgb, out_ds_rgb = None, None
+    out_ds_rgb = None
 
-    # print(f"Numpy compute absolute band calibration of image {pan}")
+    # print(f"Numpy denoise compute absolute band calibration of image {pan}")
     ds_pan = gdal.Open(str(pan), gdal.GA_ReadOnly)
 
     # Prepare output PAN dataset
-    calib_pan = Path(f"{image_label}_PAN_CALIBRATED.tif")
+    out_pan = Path(f"{image_label}_PAN_CALIBRATED.tif")
     cols, rows = ds_pan.RasterXSize, ds_pan.RasterYSize
-    out_ds_pan = driver.Create(str(calib_pan), cols, rows, 1, dtype, options=COMPRESS)
+    out_ds_pan = driver.Create(str(out_pan), cols, rows, 1, dtype, options=COMPRESS)
     out_ds_pan.SetGeoTransform(ds_pan.GetGeoTransform())
     out_ds_pan.SetProjection(ds_pan.GetProjection())
 
-    # Compute mean of PAN calibrated PL and PH bands
+    # For PAN compute mean of calibrated PL and PH bands
     bands_pan = ds_pan.ReadAsArray().astype(np.float32)
-    nodata_mask = (bands_pan.sum(axis=0) == 0).astype(bool)
-    bands_calib_pan = np.zeros_like(bands_pan)
+    ds_pan = None
+    # Drop "HDR" band
+    bands_pan = np.delete(bands_pan, 2, axis=0)
+    bands_rgb, nodata_mask = pan_denoise(bands_pan)
     for bn, (gain, bias) in CALIB_PAN.items():
         array = np.where(
             bands_pan[bn - 1] > 1, (bands_pan[bn - 1] * gain + bias) * 1e5, 1
         )
-        bands_calib_pan[bn - 1] = np.where(nodata_mask, 0, array)
-    arr_mean = np.mean(bands_calib_pan, axis=0)
-    # Write array to dataset
+        bands_pan[bn - 1] = np.where(nodata_mask, 0, array)
+
+    arr_mean = np.mean(bands_pan, axis=0)
     out_ds_pan.GetRasterBand(1).WriteArray(arr_mean)
     out_ds_pan.GetRasterBand(1).SetNoDataValue(NODATA)
-    # Always close GDAL datasets !
-    ds_pan, out_ds_pan = None, None
+    out_ds_pan = None
 
-    return calib_rgb, calib_pan
+    return out_rgb, out_pan
 
 
 def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
@@ -312,8 +333,7 @@ def main(config_file: str, delete_tmp: bool = True):
 
         # Main steps, write output to "label/tmp"
         rgb, pan = crop(rgb, pan, roi, label)
-        rgb, pan = denoise(rgb, pan, label)
-        rgb, pan = calibrate(rgb, pan, label)
+        rgb, pan = denoise_and_calibrate(rgb, pan, label)
         pxs = pansharpen(rgb, pan, label)
 
         # Reproject and write to absolute path in "out_dir"
