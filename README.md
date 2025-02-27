@@ -30,7 +30,7 @@ flowchart LR
 ### Suppression du bruit
 
 - Application d'un seuil aux bandes PL et PH pour l'image panchromatique
-- Application d'un seuil sur RGB convertie en nuance de gris (0.2989 × B + 0.5870× G + 0.1140 × R)  
+- Application d'un seuil sur RGB convertie en nuance de gris (0.2989 × B + 0.5870 × G + 0.1140 × R)
 - Suppression des pixels isolés
 
 ### Calibration radiométrique
@@ -49,6 +49,11 @@ Avec les valeurs (mise à jour Février 2025) :
 
 On obtient la radiance apparente : W/m²/sr/μm
 Que l'on multiplie par 10^5 pour la convertir en unité : nW/cm²/sr/μm
+
+N.B. la bande rouge est exceptionnellement large pour ce capteur  
+![Spectral response](https://ars.els-cdn.com/content/image/1-s2.0-S156984322400102X-gr3.jpg)
+
+Source : <https://doi.org/10.1016/j.jag.2024.103748>.
 
 ### Reprojection
 
