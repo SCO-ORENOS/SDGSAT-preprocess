@@ -303,9 +303,9 @@ def read_config(config_file: str):
 
     project_dir.mkdir(parents=True, exist_ok=True)
     if not images_dir.exists():
-        raise FileNotFoundError("Missing images directory")
+        raise FileNotFoundError(str(images_dir))
     if not roi.exists():
-        raise FileNotFoundError(f"Missing vector layer {roi}")
+        raise FileNotFoundError(str(roi))
     image_labels = config["products"]
     if not image_labels:
         raise ValueError("Missing images to process in config file")
@@ -318,12 +318,14 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
 
     product_dir = images_dir / label[:-2]
     if not product_dir.exists():
-        raise FileNotFoundError(f"Config error: {product_dir} does not exist")
+        raise FileNotFoundError(str(product_dir))
     full_path = product_dir / label
     rgb = Path(f"{full_path}_RGB.tif")
     pan = Path(f"{full_path}_LH.tif")
-    if not rgb.exists() or not pan.exists():
-        raise FileNotFoundError(f"Missing images in {product_dir}")
+    if not rgb.exists():
+        raise FileNotFoundError(str(rgb))
+    if not pan.exists():
+        raise FileNotFoundError(str(pan))
 
     return rgb, pan
 
