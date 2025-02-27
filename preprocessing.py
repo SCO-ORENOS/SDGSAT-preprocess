@@ -118,11 +118,11 @@ def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
 
     # print(f"GDAL Translate crop image {rgb}")
     projwin = get_projwin_intersection(shape, pan)
-    out_rgb = Path(f"{image_label}_RGB_CROPPED.tif")
+    out_rgb = Path(f"{image_label}_RGB_CROP.tif")
     options = COMPRESS + ["PHOTOMETRIC=RGB"]
     gdal.Translate(out_rgb, rgb, projWin=projwin, creationOptions=options)
     # print(f"GDAL Translate crop image {pan}")
-    out_pan = Path(f"{image_label}_PAN_CROPPED.tif")
+    out_pan = Path(f"{image_label}_PAN_CROP.tif")
     gdal.Translate(out_pan, pan, projWin=projwin, creationOptions=COMPRESS)
 
     return out_rgb, out_pan
@@ -187,7 +187,7 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     assert nbands == len(CALIB_RGB), "RGB band count does not match calib values dict"
 
     # Prepare output RGB dataset
-    out_rgb = Path(f"{image_label}_RGB_CALIBRATED.tif")
+    out_rgb = Path(f"{image_label}_RGB_CALIB.tif")
     cols, rows = ds_rgb.RasterXSize, ds_rgb.RasterYSize
     options = COMPRESS + ["PHOTOMETRIC=RGB"]
     out_ds_rgb = driver.Create(str(out_rgb), cols, rows, nbands, dtype, options=options)
@@ -215,7 +215,7 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     ds_pan = gdal.Open(str(pan), gdal.GA_ReadOnly)
     cols, rows = ds_pan.RasterXSize, ds_pan.RasterYSize
     # Prepare output PAN dataset
-    out_pan = Path(f"{image_label}_PAN_CALIBRATED.tif")
+    out_pan = Path(f"{image_label}_PAN_CALIB.tif")
     out_ds_pan = driver.Create(str(out_pan), cols, rows, 1, dtype, options=COMPRESS)
     out_ds_pan.SetGeoTransform(ds_pan.GetGeoTransform())
     out_ds_pan.SetProjection(ds_pan.GetProjection())
@@ -250,7 +250,7 @@ def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
         num_threads="ALL_CPUS",
         nodata_value=NODATA,
         creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
-        progress_callback=None
+        progress_callback=None,
     )
     compute_stats(pansharp_output)
 
@@ -261,7 +261,7 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     """Reprojection with forced target resolution and clip / crop to cutline"""
 
     # print(f"GDAL Warp reproject image {image}")
-    out_file = out_dir / (image.stem + "_REPROJECTED.tif")
+    out_file = out_dir / (image.stem + "_REPROJ.tif")
     is_pxs = image.stem.endswith("_PXS")
     gdal.WarpOptions()
     gdal.Warp(
