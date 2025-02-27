@@ -20,9 +20,11 @@ import numpy as np
 import scipy
 import yaml
 from osgeo import gdal, ogr, osr
+from osgeo_utils.gdal_pansharpen import gdal_pansharpen
 from tqdm import tqdm
 
 gdal.UseExceptions()
+os.environ["CPL_LOG"] = "GDAL_CPL.log"
 
 DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
 
@@ -53,10 +55,21 @@ COMPRESS = ["COMPRESS=LZW", "PREDICTOR=2"]
 COMPRESS_STR = " ".join([f"-co {option}" for option in COMPRESS])
 
 
-def run_command(command: str):
-    """Print and execute a shell command with return error code checking"""
-    # print(f"Running command in subprocess: {command}")
-    subprocess.run(command, shell=True, check=True, env={"CPL_LOG": "GDAL_CPL.log"})
+def compute_stats(image: Path):
+    """Function to replace gdal_edit.py -stats"""
+    ds = gdal.Open(str(image), gdal.GA_Update)
+    for i in range(ds.RasterCount):
+        ds.GetRasterBand(i + 1).ComputeStatistics(approx_ok=False)
+    ds = None
+
+
+def build_overviews(image: Path, levels: list[int], alg: str = "average"):
+    """Function to replace gdaladdo"""
+    ds = gdal.Open(str(image), gdal.GA_ReadOnly)
+    gdal.SetConfigOption("COMPRESS_OVERVIEW", "LZW")
+    gdal.SetConfigOption("PREDICTOR_OVERVIEW", "2")
+    ds.BuildOverviews(alg.upper(), levels)
+    ds = None
 
 
 def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
@@ -71,7 +84,9 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
     raster_ds = None
     # Reproject ROI layer to image SRS in order to get correct BBOX
     epsg = spatial_ref.GetAttrValue("AUTHORITY", 1)
-    run_command(f'ogr2ogr -t_srs "EPSG:{epsg}" roi_{epsg}.gpkg {vector}')
+    # Use ogr2ogr because it's a lot simpler than using OGR python API
+    command = f'ogr2ogr -t_srs "EPSG:{epsg}" roi_{epsg}.gpkg {vector}'
+    subprocess.run(command, shell=True, check=True)
 
     # Open vector and get extent
     vector_ds = ogr.Open(f"roi_{epsg}.gpkg")
@@ -228,10 +243,18 @@ def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
     """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
 
     pansharp_output = Path(f"{image_label}_PXS.tif")
-    options = " -spat_adjust intersection -threads ALL_CPUS"
-    options += f" -r bilinear -nodata {NODATA} {COMPRESS_STR} -co PHOTOMETRIC=RGB"
-    run_command(f"gdal_pansharpen.py -q {options} {pan} {rgb} {pansharp_output}")
-    run_command(f"gdal_edit.py -ro -stats {pansharp_output}")
+    gdal_pansharpen(
+        pan_name=str(pan),
+        spectral_names=[str(rgb)],
+        dst_filename=pansharp_output,
+        resampling="bilinear",
+        spat_adjust="intersection",
+        num_threads="ALL_CPUS",
+        nodata_value=NODATA,
+        creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
+        progress_callback=None
+    )
+    compute_stats(pansharp_output)
 
     return pansharp_output
 
@@ -242,6 +265,7 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     # print(f"GDAL Warp reproject image {image}")
     out_file = out_dir / (image.stem + "_REPROJECTED.tif")
     is_pxs = image.stem.endswith("_PXS")
+    gdal.WarpOptions()
     gdal.Warp(
         str(out_file),
         str(image),
@@ -259,10 +283,9 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
         multithread=True,
         creationOptions=COMPRESS,
     )
-    run_command(f"gdal_edit.py -ro -stats {out_file}")
+    compute_stats(out_file)
     if is_pxs:
-        config = "--config COMPRESS_OVERVIEW LZW --config PREDICTOR_OVERVIEW 2"
-        run_command(f"gdaladdo -q -ro {config} {out_file}")
+        build_overviews(out_file, [2, 4, 8, 16])
     return out_file
 
 
