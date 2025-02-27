@@ -67,10 +67,11 @@ Reprojection dans le système légal EPSG 2154 RGF93 Lambert 93
 ### Fusion
 
 Dans le cas où il faut fusionner deux tuiles afin de couvrir l'ensemble du territoire.  
-Les traitements sont réalisés indépendamment sur chaque image avant de les assembler grâce à un VRT :
+Les traitements sont réalisés indépendamment sur chaque image.  
+On peut ensuite les fusionner avec gdal_merge :
 
 ```sh
-basename="KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A"
-gdalbuildvrt -overwrite tmp.vrt "$basename"_A_PAN_CALIB_REPROJ.tif "$basename"_B_PAN_CALIB_REPROJ.tif
-gdalwarp -dstnodata -9999 -co COMPRESS=DEFLATE -co PREDICTOR=2 -co TILED=YES tmp.vrt "$basename"_MERGED_PAN.tif
+label="KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A"
+images=("$label"_A/"$label"_A_PAN_CALIB_REPROJ.tif "$label"_B/"$label"_B_PAN_CALIB_REPROJ.tif)
+gdal_merge.py $images -o "$label"_AB_PAN.tif -a_nodata 0 -co COMPRESS=LZW -co PREDICTOR=2
 ```
