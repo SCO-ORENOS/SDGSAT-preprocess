@@ -43,10 +43,9 @@ CALIB_RGB = {
 CALIB_PAN = {
     1: (0.0000674154, 0.0000167808),  # PL
     2: (0.0000643698, 0.0000183897),  # PH
-}
-# Last update: 2025-02-25
+}  # Last update: 2025-02-25
 
-# Final images
+# Settings to warp final images
 NODATA = 0
 SRS = "EPSG:2154"
 RESAMPLING_ALG = "near"
@@ -300,7 +299,7 @@ def read_config(config_file: str):
         roi = Path(config["region_of_interest"])
         images_dir = Path(config["images_dir"])
     except TypeError as e:
-        raise SystemExit(f"Missing values in config file {config_file}") from e
+        raise ValueError(f"Missing or malformed config in {config_file}") from e
 
     project_dir.mkdir(parents=True, exist_ok=True)
     if not images_dir.exists():
@@ -320,7 +319,6 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
     product_dir = images_dir / label[:-2]
     if not product_dir.exists():
         raise FileNotFoundError(f"Config error: {product_dir} does not exist")
-
     full_path = product_dir / label
     rgb = Path(f"{full_path}_RGB.tif")
     pan = Path(f"{full_path}_LH.tif")
