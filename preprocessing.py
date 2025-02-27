@@ -24,6 +24,7 @@ from osgeo_utils.gdal_pansharpen import gdal_pansharpen
 from tqdm import tqdm
 
 gdal.UseExceptions()
+#os.environ["CPL_DEBUG"] = "ON"
 os.environ["CPL_LOG"] = "GDAL_CPL.log"
 
 DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
