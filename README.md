@@ -62,7 +62,7 @@ Les images sont parfois dans 2 systèmes de projection différents :
 - EPSG : 32632 WGS 84 UTM Zone 32N
 - EPSG : 32631 WGS 84 UTM Zone 31N
 
-Reprojection dans le système légal EPSG 2154 RGF93 Lambert 93
+Reprojection dans le système légal RGF93 Lambert 93 (EPSG:2154)
 
 ### Fusion
 
