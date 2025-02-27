@@ -115,9 +115,8 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
 def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
     """Crop RGB and PAN images to vector layer extent using GDAL Translate"""
 
-    projwin = get_projwin_intersection(shape, pan)
-
     # print(f"GDAL Translate crop image {rgb}")
+    projwin = get_projwin_intersection(shape, pan)
     out_rgb = Path(f"{image_label}_RGB_CROPPED.tif")
     options = COMPRESS + ["PHOTOMETRIC=RGB"]
     gdal.Translate(out_rgb, rgb, projWin=projwin, creationOptions=options)
@@ -213,24 +212,23 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
 
     # print(f"Numpy denoise compute absolute band calibration of image {pan}")
     ds_pan = gdal.Open(str(pan), gdal.GA_ReadOnly)
-
+    cols, rows = ds_pan.RasterXSize, ds_pan.RasterYSize
     # Prepare output PAN dataset
     out_pan = Path(f"{image_label}_PAN_CALIBRATED.tif")
-    cols, rows = ds_pan.RasterXSize, ds_pan.RasterYSize
     out_ds_pan = driver.Create(str(out_pan), cols, rows, 1, dtype, options=COMPRESS)
     out_ds_pan.SetGeoTransform(ds_pan.GetGeoTransform())
     out_ds_pan.SetProjection(ds_pan.GetProjection())
 
-    # For PAN compute mean of calibrated PL and PH bands
+    # Read data
     data = ds_pan.ReadAsArray().astype(np.float32)
     ds_pan = None
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
     data, nodata_mask = pan_denoise(data)
+    # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
         array = np.where(data[bn - 1] > 1, (data[bn - 1] * gain + bias) * 1e5, 1)
         data[bn - 1] = np.where(nodata_mask, NODATA, array)
     arr_mean = np.mean(data, axis=0)
-
     out_ds_pan.GetRasterBand(1).WriteArray(arr_mean)
     out_ds_pan.GetRasterBand(1).SetNoDataValue(NODATA)
     out_ds_pan = None
@@ -285,6 +283,7 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     compute_stats(out_file)
     if is_pxs:
         build_overviews(out_file, [2, 4, 8, 16])
+
     return out_file
 
 
