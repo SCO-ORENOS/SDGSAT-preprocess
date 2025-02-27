@@ -5,7 +5,7 @@
 # Authors: Tom Brunelle, Vincent Delbar / La TeleScop
 # Date: 2025-02-26
 # License: GPLv3
-# Version: 0.3
+# Version: 0.4
 #
 # Usage: python preprocessing.py [--config-file FILEPATH] [--delete-tmp]
 ############################################################################
@@ -24,7 +24,7 @@ from osgeo_utils.gdal_pansharpen import gdal_pansharpen
 from tqdm import tqdm
 
 gdal.UseExceptions()
-#os.environ["CPL_DEBUG"] = "ON"
+# os.environ["CPL_DEBUG"] = "ON"
 os.environ["CPL_LOG"] = "GDAL_CPL.log"
 
 DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
