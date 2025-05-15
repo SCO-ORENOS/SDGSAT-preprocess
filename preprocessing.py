@@ -32,18 +32,6 @@ DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
 # For RGB to grayscale transform
 RGB_WEIGHTS = (0.2989, 0.587, 0.114)
 
-# Altitude min and max values used to filter snow pixel
-ALTITUDE_MIN = 700
-ALTITUDE_MAX = 2500
-
-# Percentile used for noise suppression PAN image
-# Considering that for PAN image, only the top 20% pixel are real signal
-PAN_PERCENTILE = 280
-
-# Percentile used for noise suppression RGB image
-# Considering that for RGB image, 90% of the pixel are real signal
-RGB_PERCENTILE = 10
-
 # SDGSAT No signal value
 NO_SIGNAL = 1
 
@@ -391,7 +379,7 @@ def denoise_and_calibrate(
 
     # Mask snow if necessary
     if not isinstance(rgb_snow_mask, type(None)):
-        data = np.where(rgb_snow_mask, NO_SIGNAL, data)
+        data = np.where(rgb_snow_mask, NODATA, data)
 
     data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, img_type="RGB")
     # Always close GDAL datasets !
@@ -423,7 +411,7 @@ def denoise_and_calibrate(
 
     # Mask snow if necessary
     if not isinstance(pan_snow_mask, type(None)):
-        data = np.where(pan_snow_mask, NO_SIGNAL, data)
+        data = np.where(pan_snow_mask, NODATA, data)
 
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
     data, nodata_mask = denoise(data, ds_pan, pan_percentile, img_type="PAN")

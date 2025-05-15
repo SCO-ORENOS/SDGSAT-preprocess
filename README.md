@@ -21,17 +21,25 @@ python preprocessing.py
 ```mermaid
 flowchart LR
     A[Crop] --> B
-    B[Denoise] --> C
-    C[Calibration] --> D
-    D[Pansharpening] --> E
-    E[Reprojection]
+    B[Mask snow*] --> C
+    C[Denoise] --> D
+    D[Calibration] --> E
+    E[Pansharpening] --> F
+    F[Reprojection]
 ```
+(*) : Création d'un masque neige seulement si le produit est listé dans la clé `snow_products` du fichier [config](config.yml).
+
+### Masquage des pixels enneigés (optionnel)
+Calcul de masques neige pour les produits listés dans la clé `snow_products` avec comme paramètres les clés `altitude_max`, `altitude_min` et `rge_alti` du fichier config. 
+* Un pixel est considéré comme enneigé si sa valeur dans la bande rouge est deux fois plus élevée que sa valeur dans la bande verte **et** sa valeur dans la bande bleu. 
+* De plus, tout les pixels dont l'altitude est supérieure à la valeur de la clé `altitude_max` sont considérés comme enneigé. 
+* Un pixel dont l'altitude est inférieure à la valeur `altitude_min` n'est pas considéré comme enneigé, même s'il satisfait la première condition. 
+* Les pixels isolées dans le masque neige sont supprimés. 
 
 ### Suppression du bruit
 
-- Application d'un seuil aux bandes PL et PH pour l'image panchromatique
-- Application d'un seuil sur RGB convertie en nuance de gris (0.2989 × B + 0.5870 × G + 0.1140 × R)
-- Suppression des pixels isolés
+- Calcul et application d'un seuil par bande pour les images PAN et RGB selon les paramètres `pan_percentile` et `rgb_percentile` du fichier config.
+- Suppression des pixels isolés.
 
 ### Calibration radiométrique
 
@@ -63,6 +71,32 @@ Les images sont parfois dans 2 systèmes de projection différents :
 - EPSG : 32631 WGS 84 UTM Zone 31N
 
 Reprojection dans le système légal RGF93 Lambert 93 (EPSG:2154)
+
+### Dossier résultat
+Le dossier résultat présente l'arborescence suivante:
+
+```
+resultats/
+├── produit_XX/               
+    ├── tmp/
+        ├── XX_PAN_CALIB.tif
+        ├── XX_PAN_CROP.tif
+        ├── XX_PXS.tif
+        ├── XX_RGB_CALIB.tif
+        ├── XX_RGB_CROP.tif
+        ├── PAN_NOISE_MASK.tif
+        ├── PAN_SNOW_MASK
+        ├── RGB_NOISE_MASK.tif
+        ├── RGB_SNOW_MASK.tif
+        └── RGEALTI_2_5M_CROP.tif
+    ├── XX_PAN_CALIB_REPROJ.tif
+    ├── XX_PXS_CALIB_REPROJ.tif
+    └── XX_RGB_CALIB_REPROJ.tif
+
+├── produit_YY/
+.
+```
+Chaque produit prétraités comprend sont propre dossier avec les images prétraitées (RGB, PAN, PXS) à la racine et un dossier temporaire comprenant notamment les masques bruit et neige pour chaque image. 
 
 ### Fusion
 
