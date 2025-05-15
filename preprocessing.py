@@ -31,8 +31,6 @@ DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
 
 # For RGB to grayscale transform
 RGB_WEIGHTS = (0.2989, 0.587, 0.114)
-# Value to filter noise
-RGB_THRESHOLD = 5  # after grayscale conversion
 
 # Altitude min and max values used to filter snow pixel
 ALTITUDE_MIN = 700
@@ -40,7 +38,7 @@ ALTITUDE_MAX = 2500
 
 # Percentile used for noise suppression PAN image
 # Considering that for PAN image, only the top 20% pixel are real signal
-PAN_PERCENTILE = 80
+PAN_PERCENTILE = 280
 
 # Percentile used for noise suppression RGB image
 # Considering that for RGB image, 90% of the pixel are real signal
@@ -107,7 +105,7 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
     raster_ds = gdal.Open(raster, gdal.GA_ReadOnly)
     spatial_ref = osr.SpatialReference()
     spatial_ref.ImportFromWkt(raster_ds.GetProjection())
-    raster_ds = None
+
     # Reproject ROI layer to image SRS in order to get correct BBOX
     epsg = spatial_ref.GetAttrValue("AUTHORITY", 1)
     # Use ogr2ogr because it's a lot simpler than using OGR python API
@@ -124,6 +122,7 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
     raster_min_x, raster_min_y, raster_max_x, raster_max_y = compute_raster_extent(
         raster_ds
     )
+    raster_ds = None
 
     # Compute intersection (ensure correct min/max order)
     ulx = max(raster_min_x, vector_extent[0])  # Upper Left X
@@ -185,7 +184,13 @@ def crop_RGE_alti(rgb_src: gdal.Dataset, rge_alti_path: str):
     return crop_rge_alti
 
 
-def mask_snow(rgb_path: str, pan_path: str, rge_alti_path: str):
+def mask_snow(
+    rgb_path: str,
+    pan_path: str,
+    rge_alti_path: str,
+    altitude_min: int,
+    altitude_max: int,
+):
     """Mask snow pixels using RGE alti 5 m"""
 
     rgb_src = gdal.Open(str(rgb_path), gdal.GA_ReadOnly)
@@ -213,27 +218,18 @@ def mask_snow(rgb_path: str, pan_path: str, rge_alti_path: str):
     red, blue, green = rgb[0, :, :], rgb[1, :, :], rgb[2, :, :]
     nodata_mask = (rgb.sum(axis=0) == 0).astype(bool)
 
-    # Compute standart deviation using a window function (window size = 400*400 meters)
-    std_dev = scipy.ndimage.generic_filter(
-        red, function=np.std, size=(10, 10), mode="nearest"
-    )
-
     # Create snow mask
     # Pixel is detected as snow pixel if its satisfy the following conditions:
-    std_dev_threshold = np.percentile(std_dev[std_dev != 0], 90)
     rgb_snow_mask = (
-        # 1. Standard deviation < 90th percentile of standard deviation (excluding 0), considering that light area with has high standard deviation
-        (std_dev < std_dev_threshold)
         # 2. Red band is twice superior as blue and green bands
-        & (red > 2 * blue)
-        & (red > 2 * green)
+        (red > 2 * blue) & (red > 2 * green)
     ).astype(np.uint8)
 
     # 3. To ensure that we do not remove to much pixel in city area, mask is applied only on high altitude
-    rgb_snow_mask[rge_alti < ALTITUDE_MIN] = 0
+    rgb_snow_mask[rge_alti < altitude_min] = 0
 
     # 4. Pixels above the maximum altitude are considered as snow
-    rgb_snow_mask[rge_alti > ALTITUDE_MAX] = 1
+    rgb_snow_mask[rge_alti > altitude_max] = 1
 
     # 5. Remove isolated pixels (considered as snow or not) in snow mask
     rgb_snow_mask = remove_isolated_pixels(rgb_snow_mask, max_neighbors=3)
@@ -301,17 +297,15 @@ def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.
 
 
 def denoise(
-    img: np.ndarray, src: gdal.Dataset, img_type: str = "PAN"
+    img: np.ndarray, src: gdal.Dataset, percentile_value: int, img_type: str = "PAN"
 ) -> tuple[np.ndarray]:
     """Denoising PAN: apply threshold to both bands LH / PH, remove isolated pixels"""
 
     if img_type == "PAN":
         nb_bands = 2
-        percentile_value = PAN_PERCENTILE
         bn_descs = ["PL", "PH"]
     else:
         nb_bands = 3
-        percentile_value = RGB_PERCENTILE
         bn_descs = ["R", "G", "B"]
 
     noise_mask = np.zeros_like(img, dtype=np.int8)
@@ -365,6 +359,8 @@ def denoise_and_calibrate(
     rgb: Path,
     pan: Path,
     image_label: str,
+    pan_percentile: int,
+    rgb_percentile: int,
     rgb_snow_mask: np.ndarray = None,
     pan_snow_mask: np.ndarray = None,
 ) -> tuple[Path]:
@@ -397,7 +393,7 @@ def denoise_and_calibrate(
     if not isinstance(rgb_snow_mask, type(None)):
         data = np.where(rgb_snow_mask, NO_SIGNAL, data)
 
-    data, nodata_mask = denoise(data, ds_rgb, img_type="RGB")
+    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, img_type="RGB")
     # Always close GDAL datasets !
     ds_rgb = None
     for bn, (gain, bias) in CALIB_RGB.items():
@@ -430,7 +426,7 @@ def denoise_and_calibrate(
         data = np.where(pan_snow_mask, NO_SIGNAL, data)
 
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
-    data, nodata_mask = denoise(data, ds_pan, img_type="PAN")
+    data, nodata_mask = denoise(data, ds_pan, pan_percentile, img_type="PAN")
 
     # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
@@ -500,35 +496,60 @@ def read_config(config_file: str):
     with open(config_file, "r") as f:
         config = yaml.safe_load(f)
 
-    try:
-        project_dir = Path(config["project_dir"])
-        roi = Path(config["region_of_interest"])
-        images_dir = Path(config["images_dir"])
+    # Check mandatory keys
+    mandatory_keys = [
+        "project_dir",
+        "images_dir",
+        "products",
+        "pan_percentile",
+        "rgb_percentile",
+    ]
+    for key in mandatory_keys:
+        if key not in config:
+            raise ValueError(f"Missing key {key} in config file")
 
-    except TypeError as e:
-        raise ValueError(f"Missing or malformed config in {config_file}") from e
+    # Check percentile value
+    if not (0 <= config["pan_percentile"] <= 100):
+        raise ValueError(
+            f"PAN percentile value must be between 0 and 100, got {config['pan_percentile']}"
+        )
+    if not (0 <= config["rgb_percentile"] <= 100):
+        raise ValueError(
+            f"RGB percentile value must be between 0 and 100, got {config['rgb_percentile']}"
+        )
 
-    project_dir.mkdir(parents=True, exist_ok=True)
-
-    if not images_dir.exists():
-        raise FileNotFoundError(str(images_dir))
-
-    if not roi.exists():
-        raise FileNotFoundError(str(roi))
-
-    image_labels = config["products"]
-    if not image_labels:
-        raise ValueError("Missing images to process in config file")
-
-    if config["snow_products"]:
-        snow_products = config["snow_products"]
-        rge_alti = Path(config["rge_alti"])
-        if not rge_alti.exists():
-            raise FileNotFoundError(config["rge_alti"])
+    # Check mandatory keys for snow products
+    if "snow_products" in config.keys():
+        mandatory_keys = ["rge_alti", "altitude_min", "altitude_max"]
+        for key in mandatory_keys:
+            if key not in config:
+                raise ValueError(
+                    f"Missing key {key} in config file to mask snow products"
+                )
     else:
-        rge_alti, snow_products = None, []
+        config["snow_products"] = []
 
-    return project_dir, roi, images_dir, image_labels, rge_alti, snow_products
+    # Check paths
+    config["images_dir"] = Path(config["images_dir"])
+    if not config["images_dir"].exists():
+        raise FileNotFoundError(str(config["images_dir"]))
+
+    config["region_of_interest"] = Path(config["region_of_interest"])
+    if (
+        "region of interest" in config.keys()
+        and not config["region_of_interest"].exists()
+    ):
+        raise FileNotFoundError(str(config["region_of_interest"]))
+
+    config["rge_alti"] = Path(config["rge_alti"])
+    if "rge_alti" in config.keys() and not config["rge_alti"].exists():
+        raise FileNotFoundError(str(config["rge_alti"]))
+
+    # Create output dir
+    config["project_dir"] = Path(config["project_dir"])
+    config["project_dir"].mkdir(parents=True, exist_ok=True)
+
+    return config
 
 
 def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
@@ -551,35 +572,47 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
 def main(config_file: str, delete_tmp: bool = False):
     """Main process: crop -> denoise -> calib -> pansharp -> reproj"""
 
-    project_dir, roi, images_dir, image_labels, rge_alti, snow_products = read_config(
-        config_file
-    )
+    config = read_config(config_file)
 
-    for label in (pbar := tqdm(image_labels, disable=False)):
+    for label in (pbar := tqdm(config["products"], disable=False)):
         pbar.set_postfix_str(label)
 
         # Create output directory and tmp for intermediate images
-        out_dir = project_dir / label
+        out_dir = config["project_dir"] / label
         tmp_dir = out_dir / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         # Exec script in tmp dir in order to use relative paths
         os.chdir(tmp_dir)
 
-        rgb, pan = get_images_path(images_dir, label)
+        rgb, pan = get_images_path(config["images_dir"], label)
 
         # Main steps, write output to "label/tmp"
-        rgb, pan = crop(rgb, pan, roi, label)
-        if label in snow_products:
-            rgb_snow_mask, pan_snow_mask = mask_snow(rgb, pan, rge_alti)
+        rgb, pan = crop(rgb, pan, config["region_of_interest"], label)
+        if label in config["snow_products"]:
+            rgb_snow_mask, pan_snow_mask = mask_snow(
+                rgb,
+                pan,
+                config["rge_alti"],
+                config["altitude_min"],
+                config["altitude_max"],
+            )
         else:
             rgb_snow_mask, pan_snow_mask = None, None
-        rgb, pan = denoise_and_calibrate(rgb, pan, label, rgb_snow_mask, pan_snow_mask)
+        rgb, pan = denoise_and_calibrate(
+            rgb,
+            pan,
+            label,
+            config["pan_percentile"],
+            config["rgb_percentile"],
+            rgb_snow_mask,
+            pan_snow_mask,
+        )
         pxs = pansharpen(rgb, pan, label)
 
         # Reproject and write to absolute path in "out_dir"
-        reproject(rgb, out_dir, roi, 40)
-        reproject(pan, out_dir, roi, 10)
-        reproject(pxs, out_dir, roi, 10)
+        reproject(rgb, out_dir, config["region_of_interest"], 40)
+        reproject(pan, out_dir, config["region_of_interest"], 10)
+        reproject(pxs, out_dir, config["region_of_interest"], 10)
 
         # Clean files
         if delete_tmp:

@@ -1,30 +1,36 @@
 ### Configuration for preprocessing.py
 
-# Where processed data will be saved
-project_dir:
+# Where processed data will be saved 
+project_dir: /home/clhenry/work/latelescop/projects/ORENOS/radiometric-process/test_with_new_config
 
 # Path to vector layer of the study area
-region_of_interest:
+region_of_interest: /home/clhenry/work/latelescop/projects/ORENOS/radiometric-process/data/dept_haute_savoie_buffer_1000.gpkg
 
 # Directory with extracted SDSGAT zip files (expect tree like images_dir/product/rgb.tif)
-images_dir:
+images_dir: /home/clhenry/work/latelescop/projects/ORENOS/radiometric-process/data/SDGSAT
 
 # List of products to process (filter unusable images, or sometimes only A or B is within ROI)
 products:
-  - KX10_GIU_20220306_E7.82_N46.48_202200100550_L4A_A
-  - KX10_GIU_20220322_E7.94_N45.22_202200104789_L4A_A
+  # - KX10_GIU_20220306_E7.82_N46.48_202200100550_L4A_A
+  # - KX10_GIU_20220322_E7.94_N45.22_202200104789_L4A_A
   - KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A_A
-  - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
-  - KX10_GIU_20231001_E7.33_N46.81_202300406028_L4A_A
-  - KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B
+  # - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
+  # - KX10_GIU_20231001_E7.33_N46.81_202300406028_L4A_A
+  # - KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B
   - KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A_A
   - KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A_B
   - KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_A
   - KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B
 
-# List of products where to mask snow
+# Denoise parameter
+# Percentile is used to set the noise threshold for each band. For a chosen percentile X, noise thresold is set as t = median(band < X) 
+# For example, is we used the 80th percentile, we set the threshold as the median of the 20% lowest value of the image band. 
+pan_percentile: 80 
+rgb_percentile: 10
+
+# List of products where to mask snow, comment below keys if not needed
 snow_products:
-  - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
+  # - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
   - KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A_A
   - KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A_A
   - KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A_B
@@ -32,4 +38,12 @@ snow_products:
   - KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B
 
 # Path to 5m resolution RGE alti 
-rge_alti:
+rge_alti: /home/clhenry/work/latelescop/projects/ORENOS/data/RGEALTI_2_5M_LAMB93_D074_2020_2154.tif
+
+# Mask snow parameters
+# Altitude min where to not mask pixel
+altitude_min: 700
+# Altitude max where pixel are automatically mask as snoww
+altitude_max: 2500
+
+
