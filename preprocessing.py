@@ -178,8 +178,9 @@ def mask_snow(
     rge_alti_path: str,
     altitude_min: int,
     altitude_max: int,
+    cutline: str,
 ):
-    """Mask snow pixels using RGE alti 5 m"""
+    """Create snow mask for RGB and PAN using RGE alti 5 m"""
 
     rgb_src = gdal.Open(str(rgb_path), gdal.GA_ReadOnly)
 
@@ -228,8 +229,6 @@ def mask_snow(
     # Write snow mask to file
     rgb_snow_mask = np.where(nodata_mask, 0, rgb_snow_mask)
     mask_src.WriteArray(rgb_snow_mask)
-    for band_index in range(1, mask_src.RasterCount + 1):
-        mask_src.GetRasterBand(band_index).SetNoDataValue(0)
 
     # Warp snow mask for pan image
     pan_mask_path = str(mask_path).replace("RGB", "PAN")
@@ -241,6 +240,7 @@ def mask_snow(
     # Close gdal dataset before using it with gdal.Warp
     mask_src = None
 
+    # Crop masks to zone
     gdal.Warp(
         pan_mask_path,
         str(mask_path),
@@ -250,13 +250,17 @@ def mask_snow(
         resampleAlg=RESAMPLING_ALG,
         creationOptions=["COMPRESS=LZW"],
         outputType=gdal.GDT_Byte,
+        cutlineDSName=str(cutline),
+        cropToCutline=True,
+    )
+    gdal.Warp(
+        str(mask_path),
+        str(mask_path),
+        cutlineDSName=str(cutline),
+        cropToCutline=True,
     )
 
-    pan_snow_mask = gdal.Open(pan_mask_path, gdal.GA_ReadOnly).ReadAsArray()
-
     pan_src, rgb_src = None, None
-
-    return rgb_snow_mask.astype(np.bool_), pan_snow_mask.astype(np.bool_)
 
 
 def set_noise_threshold(img: np.ndarray, percentile_value: int):
@@ -285,9 +289,13 @@ def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.
 
 
 def denoise(
-    img: np.ndarray, src: gdal.Dataset, percentile_value: int, img_type: str = "PAN"
+    img: np.ndarray,
+    src: gdal.Dataset,
+    percentile_value: int,
+    cutline: str,
+    img_type: str = "PAN",
 ) -> tuple[np.ndarray]:
-    """Denoising PAN: apply threshold to both bands LH / PH, remove isolated pixels"""
+    """Denoising images using threshold computed from percentile and remove isolated pixels"""
 
     if img_type == "PAN":
         nb_bands = 2
@@ -336,9 +344,16 @@ def denoise(
     for bn, bn_desc in zip(range(nb_bands), bn_descs):
         ds_noise.GetRasterBand(bn + 1).WriteArray(noise_mask[bn])
         ds_noise.GetRasterBand(bn + 1).SetDescription(bn_desc)
-        ds_noise.GetRasterBand(bn + 1).SetNoDataValue(0)
 
     ds_noise = None
+
+    # Crop mask to zone
+    gdal.Warp(
+        noise_path,
+        noise_path,
+        cutlineDSName=str(cutline),
+        cropToCutline=True,
+    )
 
     return img, nodata_mask
 
@@ -349,8 +364,7 @@ def denoise_and_calibrate(
     image_label: str,
     pan_percentile: int,
     rgb_percentile: int,
-    rgb_snow_mask: np.ndarray = None,
-    pan_snow_mask: np.ndarray = None,
+    cutline: str,
 ) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with Numpy
@@ -377,11 +391,7 @@ def denoise_and_calibrate(
     # Compute and write each calibrated band one by one
     data = ds_rgb.ReadAsArray().astype(np.float32)
 
-    # Mask snow if necessary
-    if not isinstance(rgb_snow_mask, type(None)):
-        data = np.where(rgb_snow_mask, NODATA, data)
-
-    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, img_type="RGB")
+    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, cutline, img_type="RGB")
     # Always close GDAL datasets !
     ds_rgb = None
     for bn, (gain, bias) in CALIB_RGB.items():
@@ -409,12 +419,8 @@ def denoise_and_calibrate(
     # Read data
     data = ds_pan.ReadAsArray().astype(np.float32)
 
-    # Mask snow if necessary
-    if not isinstance(pan_snow_mask, type(None)):
-        data = np.where(pan_snow_mask, NODATA, data)
-
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
-    data, nodata_mask = denoise(data, ds_pan, pan_percentile, img_type="PAN")
+    data, nodata_mask = denoise(data, ds_pan, pan_percentile, cutline, img_type="PAN")
 
     # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
@@ -577,23 +583,22 @@ def main(config_file: str, delete_tmp: bool = False):
         # Main steps, write output to "label/tmp"
         rgb, pan = crop(rgb, pan, config["region_of_interest"], label)
         if label in config["snow_products"]:
-            rgb_snow_mask, pan_snow_mask = mask_snow(
+            mask_snow(
                 rgb,
                 pan,
                 config["rge_alti"],
                 config["altitude_min"],
                 config["altitude_max"],
+                config["region_of_interest"],
             )
-        else:
-            rgb_snow_mask, pan_snow_mask = None, None
+
         rgb, pan = denoise_and_calibrate(
             rgb,
             pan,
             label,
             config["pan_percentile"],
             config["rgb_percentile"],
-            rgb_snow_mask,
-            pan_snow_mask,
+            config["region_of_interest"],
         )
         pxs = pansharpen(rgb, pan, label)
 
