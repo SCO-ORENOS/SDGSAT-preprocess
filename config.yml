@@ -46,4 +46,8 @@ altitude_min: 700
 # Altitude max where pixel are automatically mask as snoww
 altitude_max: 2500
 
+# Merging parameter (true or false)
+merge: false
+
+
 

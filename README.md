@@ -25,7 +25,8 @@ flowchart LR
     C[Denoise] --> D
     D[Calibration] --> E
     E[Pansharpening] --> F
-    F[Reprojection]
+    F[Reprojection] --> G
+    G[Fusion]
 ```
 (*) : Création d'un masque neige seulement si le produit est listé dans la clé `snow_products` du fichier [config](config.yml).
 
@@ -36,9 +37,11 @@ Calcul de masques neige pour les produits listés dans la clé `snow_products` a
 * Un pixel dont l'altitude est inférieure à la valeur `altitude_min` n'est pas considéré comme enneigé, même s'il satisfait la première condition. 
 * Les pixels isolées dans le masque neige sont supprimés. 
 
+Remarque : À ce stade du traitement, les pixels enneigés ne sont pas supprimés des images. Toutefois, des masques de neige sont fournis à l'utilisateur pour permettre une exploitation ultérieure.
+
 ### Suppression du bruit
 
-- Calcul et application d'un seuil par bande pour les images PAN et RGB selon les paramètres `pan_percentile` et `rgb_percentile` du fichier config.
+- Calcul et application d'un seuil par bande pour les images PAN et RGB selon les paramètres `pan_percentile` et `rgb_percentile` du fichier [config](config.yml).
 - Suppression des pixels isolés.
 
 ### Calibration radiométrique
@@ -72,6 +75,10 @@ Les images sont parfois dans 2 systèmes de projection différents :
 
 Reprojection dans le système légal RGF93 Lambert 93 (EPSG:2154)
 
+### Fusion
+L'algorithme permet également de fusionner les images prétraitées ainsi que les masques de neige, à l'intérieur des limites définies par la clé `region_of_interest` du fichier [config](config.yml).
+Pour effectuer cette fusion, il suffit de renseigner **uniquement** les images concernées dans la clé `products` (toutes celles listées seront fusionnées), et de définir la clé `merge` sur `true`.
+
 ### Dossier résultat
 Le dossier résultat présente l'arborescence suivante:
 
@@ -97,15 +104,3 @@ resultats/
 .
 ```
 Chaque produit prétraités comprend sont propre dossier avec les images prétraitées (RGB, PAN, PXS) à la racine et un dossier temporaire comprenant notamment les masques bruit et neige pour chaque image. 
-
-### Fusion
-
-Dans le cas où il faut fusionner deux tuiles afin de couvrir l'ensemble du territoire.  
-Les traitements sont réalisés indépendamment sur chaque image.  
-On peut ensuite les fusionner avec gdal_merge :
-
-```sh
-label="KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A"
-images=("$label"_A/"$label"_A_PAN_CALIB_REPROJ.tif "$label"_B/"$label"_B_PAN_CALIB_REPROJ.tif)
-gdal_merge.py $images -o "$label"_AB_PAN.tif -a_nodata 0 -co COMPRESS=LZW -co PREDICTOR=2
-```

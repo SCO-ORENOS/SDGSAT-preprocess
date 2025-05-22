@@ -2,7 +2,7 @@
 ############################################################################
 # SDGSAT-1 Preprocessing: crop -> denoise -> calib -> pansharp -> reproj
 #
-# Authors: Tom Brunelle, Vincent Delbar / La TeleScop
+# Authors: Tom Brunelle, Vincent Delbar, Camille Lhenry / La TeleScop
 # Date: 2025-02-26
 # License: GPLv3
 # Version: 0.4
@@ -188,10 +188,10 @@ def mask_snow(
     rge_alti = crop_RGE_alti(rgb_src, rge_alti_path)
 
     # Prepare mask output
-    mask_path = "RGB_SNOW_MASK.tif"
+    rgb_mask_path = "RGB_SNOW_MASK.tif"
     driver = gdal.GetDriverByName("GTiff")
     mask_src = driver.Create(
-        str(mask_path),
+        str(rgb_mask_path),
         rgb_src.RasterXSize,
         rgb_src.RasterYSize,
         1,
@@ -231,7 +231,7 @@ def mask_snow(
     mask_src.WriteArray(rgb_snow_mask)
 
     # Warp snow mask for pan image
-    pan_mask_path = str(mask_path).replace("RGB", "PAN")
+    pan_mask_path = str(rgb_mask_path).replace("RGB", "PAN")
     pan_src = gdal.Open(str(pan_path), gdal.GA_ReadOnly)
     pan_extent = compute_raster_extent(pan_src)
     gt = pan_src.GetGeoTransform()
@@ -240,12 +240,13 @@ def mask_snow(
     # Close gdal dataset before using it with gdal.Warp
     mask_src = None
 
-    # Crop masks to zone
+    # Crop masks to zone and reproject in Lambert-93
     gdal.Warp(
         pan_mask_path,
-        str(mask_path),
+        str(rgb_mask_path),
         xRes=x_res,
         yRes=y_res,
+        dstSRS=SRS,
         outputBounds=pan_extent,
         resampleAlg=RESAMPLING_ALG,
         creationOptions=["COMPRESS=LZW"],
@@ -254,8 +255,9 @@ def mask_snow(
         cropToCutline=True,
     )
     gdal.Warp(
-        str(mask_path),
-        str(mask_path),
+        str(rgb_mask_path),
+        str(rgb_mask_path),
+        dstSRS=SRS,
         cutlineDSName=str(cutline),
         cropToCutline=True,
     )
@@ -484,6 +486,104 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     return out_file
 
 
+def merge(config: dict):
+    """Merge reprojected images and snow masks"""
+    print("Merging reprojected images...")
+
+    merge_dir = config["project_dir"] / "_".join(config["products"][0].split("_")[:3])
+    merge_dir.mkdir(exist_ok=True, parents=True)
+
+    tmp_dir = merge_dir / "tmp"
+    tmp_dir.mkdir(exist_ok=True, parents=True)
+
+    img_types = ["RGB", "PAN", "PXS"]
+
+    img_paths = {img_type: [] for img_type in img_types}
+    mask_paths = {img_type: [] for img_type in ["PAN", "RGB"]}
+
+    # Retrieve image and mask paths
+    for label in config["products"]:
+        out_dir = config["project_dir"] / label
+        out_tmp_dir = config["project_dir"] / label / "tmp"
+        img_product_paths = list(out_dir.glob("*.tif"))
+        mask_product_paths = list(out_tmp_dir.glob("*SNOW_MASK.tif"))
+        for img_type in img_types:
+            img_paths[img_type].append(
+                [path for path in img_product_paths if img_type in path.name][0]
+            )
+            if img_type in ["PAN", "RGB"]:
+                mask_paths[img_type].append(
+                    [path for path in mask_product_paths if img_type in path.name][0]
+                )
+
+    # Merge each image type
+    for img_type in img_types:
+        output_img = merge_dir / f"{merge_dir.name}_{img_type}.tif"
+        imgs_to_merge = [str(p) for p in img_paths[img_type]]
+        img_command = [
+            "gdal_merge.py",
+            "-o",
+            str(output_img),
+            "-a_nodata",
+            "0",
+            "-co",
+            "COMPRESS=LZW",
+            "-co",
+            "PREDICTOR=2",
+        ]
+
+        # Merge snow masks
+        if img_type in ["RGB", "PAN"]:
+            masks_to_merge = [str(p) for p in mask_paths[img_type]]
+            output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
+            mask_command = [
+                "gdal_merge.py",
+                "-o",
+                str(output_mask),
+                "-n",
+                "0",  # Treat 0 as NoData
+                "-co",
+                "COMPRESS=LZW",
+                "-co",
+                "PREDICTOR=2",
+            ]
+            subprocess.run(
+                mask_command + masks_to_merge,
+                check=True,
+            )
+
+            # Merge images
+            subprocess.run(
+                img_command + imgs_to_merge,
+                check=True,
+            )
+
+        else:
+            img_command.remove("-a_nodata")
+            img_command.remove("0")
+            subprocess.run(
+                img_command + imgs_to_merge,
+                check=True,
+            )
+
+            # Set band 4 as transparency band
+            subprocess.run(
+                [
+                    "gdal_edit",
+                    "-colorinterp_1",
+                    "red",
+                    "-colorinterp_2",
+                    "green",
+                    "-colorinterp_3",
+                    "blue",
+                    "-colorinterp_4",
+                    "alpha",
+                    str(output_img),
+                ],
+                check=True,
+            )
+
+
 def read_config(config_file: str):
     """Load configuration and raises errors if needed"""
 
@@ -607,9 +707,13 @@ def main(config_file: str, delete_tmp: bool = False):
         reproject(pan, out_dir, config["region_of_interest"], 10)
         reproject(pxs, out_dir, config["region_of_interest"], 10)
 
-        # Clean files
-        if delete_tmp:
-            shutil.rmtree(tmp_dir)
+    # Clean files
+    if delete_tmp:
+        shutil.rmtree(tmp_dir)
+
+    # Merging image and mask if necessary
+    if config["merge"]:
+        merge(config)
 
 
 if __name__ == "__main__":
