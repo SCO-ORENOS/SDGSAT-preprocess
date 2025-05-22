@@ -511,7 +511,7 @@ def merge(config: dict):
             img_paths[img_type].append(
                 [path for path in img_product_paths if img_type in path.name][0]
             )
-            if img_type in ["PAN", "RGB"]:
+            if img_type in ["PAN", "RGB"] and len(mask_product_paths) > 0:
                 mask_paths[img_type].append(
                     [path for path in mask_product_paths if img_type in path.name][0]
                 )
@@ -532,25 +532,26 @@ def merge(config: dict):
             "PREDICTOR=2",
         ]
 
-        # Merge snow masks
         if img_type in ["RGB", "PAN"]:
-            masks_to_merge = [str(p) for p in mask_paths[img_type]]
-            output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
-            mask_command = [
-                "gdal_merge.py",
-                "-o",
-                str(output_mask),
-                "-n",
-                "0",  # Treat 0 as NoData
-                "-co",
-                "COMPRESS=LZW",
-                "-co",
-                "PREDICTOR=2",
-            ]
-            subprocess.run(
-                mask_command + masks_to_merge,
-                check=True,
-            )
+            # Merge snow masks
+            if len(mask_paths[img_type]) != 0:
+                masks_to_merge = [str(p) for p in mask_paths[img_type]]
+                output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
+                mask_command = [
+                    "gdal_merge.py",
+                    "-o",
+                    str(output_mask),
+                    "-n",
+                    "0",  # Treat 0 as NoData
+                    "-co",
+                    "COMPRESS=LZW",
+                    "-co",
+                    "PREDICTOR=2",
+                ]
+                subprocess.run(
+                    mask_command + masks_to_merge,
+                    check=True,
+                )
 
             # Merge images
             subprocess.run(
