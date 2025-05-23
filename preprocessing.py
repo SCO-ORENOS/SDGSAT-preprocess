@@ -183,6 +183,8 @@ def mask_snow(
     """Create snow mask for RGB and PAN using RGE alti 5 m"""
 
     rgb_src = gdal.Open(str(rgb_path), gdal.GA_ReadOnly)
+    rgb_gt = rgb_src.GetGeoTransform()
+    rgb_x_res, rgb_y_res = rgb_gt[1], -rgb_gt[5]
 
     # Reproject and crop RGE alti to RGB extent
     rge_alti = crop_RGE_alti(rgb_src, rge_alti_path)
@@ -234,8 +236,8 @@ def mask_snow(
     pan_mask_path = str(rgb_mask_path).replace("RGB", "PAN")
     pan_src = gdal.Open(str(pan_path), gdal.GA_ReadOnly)
     pan_extent = compute_raster_extent(pan_src)
-    gt = pan_src.GetGeoTransform()
-    x_res, y_res = gt[1], -gt[5]
+    pan_gt = pan_src.GetGeoTransform()
+    pan_x_res, pan_y_res = pan_gt[1], -pan_gt[5]
 
     # Close gdal dataset before using it with gdal.Warp
     mask_src = None
@@ -244,22 +246,31 @@ def mask_snow(
     gdal.Warp(
         pan_mask_path,
         str(rgb_mask_path),
-        xRes=x_res,
-        yRes=y_res,
+        xRes=pan_x_res,
+        yRes=pan_y_res,
         dstSRS=SRS,
+        targetAlignedPixels=True,
         outputBounds=pan_extent,
-        resampleAlg=RESAMPLING_ALG,
-        creationOptions=["COMPRESS=LZW"],
-        outputType=gdal.GDT_Byte,
         cutlineDSName=str(cutline),
         cropToCutline=True,
+        resampleAlg=RESAMPLING_ALG,
+        outputType=gdal.GDT_Byte,
+        creationOptions=["COMPRESS=LZW"],
+        multithread=True,
     )
     gdal.Warp(
         str(rgb_mask_path),
         str(rgb_mask_path),
+        xRes=rgb_x_res,
+        yRes=rgb_y_res,
         dstSRS=SRS,
+        targetAlignedPixels=True,
         cutlineDSName=str(cutline),
         cropToCutline=True,
+        resampleAlg=RESAMPLING_ALG,
+        outputType=gdal.GDT_Byte,
+        creationOptions=["COMPRESS=LZW"],
+        multithread=True,
     )
 
     pan_src, rgb_src = None, None
@@ -305,6 +316,9 @@ def denoise(
     else:
         nb_bands = 3
         bn_descs = ["R", "G", "B"]
+
+    gt = src.GetGeoTransform()
+    x_res, y_res = gt[1], -gt[5]
 
     noise_mask = np.zeros_like(img, dtype=np.int8)
 
@@ -353,8 +367,16 @@ def denoise(
     gdal.Warp(
         noise_path,
         noise_path,
+        xRes=x_res,
+        yRes=y_res,
+        dstSRS=SRS,
         cutlineDSName=str(cutline),
+        targetAlignedPixels=True,
         cropToCutline=True,
+        resampleAlg=RESAMPLING_ALG,
+        outputType=gdal.GDT_Byte,
+        creationOptions=["COMPRESS=LZW"],
+        multithread=True,
     )
 
     return img, nodata_mask
