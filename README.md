@@ -24,18 +24,17 @@ flowchart LR
     B[Mask snow*] --> C
     C[Denoise] --> D
     D[Calibration] --> E
-    E[Pansharpening] --> F
-    F[Reprojection] --> G
-    G[Fusion]
+    E[Reprojection] --> F
+    F[Fusion]
 ```
 (*) : Création d'un masque neige seulement si le produit est listé dans la clé `snow_products` du fichier [config](config.yml).
 
 ### Masquage des pixels enneigés (optionnel)
-Calcul de masques neige pour les produits listés dans la clé `snow_products` avec comme paramètres les clés `altitude_max`, `altitude_min` et `rge_alti` du fichier config. 
-* Un pixel est considéré comme enneigé si sa valeur dans la bande rouge est deux fois plus élevée que sa valeur dans la bande verte **et** sa valeur dans la bande bleu. 
-* De plus, tout les pixels dont l'altitude est supérieure à la valeur de la clé `altitude_max` sont considérés comme enneigé. 
-* Un pixel dont l'altitude est inférieure à la valeur `altitude_min` n'est pas considéré comme enneigé, même s'il satisfait la première condition. 
-* Les pixels isolées dans le masque neige sont supprimés. 
+Calcul de masques neige pour les produits listés dans la clé `snow_products` avec comme paramètres les clés `altitude_max`, `altitude_min` et `rge_alti` du fichier config.
+* Un pixel est considéré comme enneigé si sa valeur dans la bande rouge est deux fois plus élevée que sa valeur dans la bande verte **et** sa valeur dans la bande bleu.
+* De plus, tout les pixels dont l'altitude est supérieure à la valeur de la clé `altitude_max` sont considérés comme enneigé.
+* Un pixel dont l'altitude est inférieure à la valeur `altitude_min` n'est pas considéré comme enneigé, même s'il satisfait la première condition.
+* Les pixels isolées dans le masque neige sont supprimés.
 
 Remarque : À ce stade du traitement, les pixels enneigés ne sont pas supprimés des images. Toutefois, des masques de neige sont fournis à l'utilisateur pour permettre une exploitation ultérieure.
 
@@ -61,7 +60,7 @@ Avec les valeurs (mise à jour Février 2025) :
 On obtient la radiance apparente : W/m²/sr/μm
 Que l'on multiplie par 10^5 pour la convertir en unité : nW/cm²/sr/μm
 
-N.B. la bande rouge est exceptionnellement large pour ce capteur  
+N.B. la bande rouge est exceptionnellement large pour ce capteur
 ![Spectral response](https://ars.els-cdn.com/content/image/1-s2.0-S156984322400102X-gr3.jpg)
 
 Source : <https://doi.org/10.1016/j.jag.2024.103748>.
@@ -84,7 +83,7 @@ Le dossier résultat présente l'arborescence suivante:
 
 ```
 resultats/
-├── produit_XX/               
+├── produit_XX/
     ├── tmp/
         ├── XX_PAN_CALIB.tif
         ├── XX_PAN_CROP.tif
@@ -103,4 +102,4 @@ resultats/
 ├── produit_YY/
 .
 ```
-Chaque produit prétraités comprend sont propre dossier avec les images prétraitées (RGB, PAN, PXS) à la racine et un dossier temporaire comprenant notamment les masques bruit et neige pour chaque image. 
+Chaque produit prétraités comprend sont propre dossier avec les images prétraitées (RGB, PAN, PXS) à la racine et un dossier temporaire comprenant notamment les masques bruit et neige pour chaque image.

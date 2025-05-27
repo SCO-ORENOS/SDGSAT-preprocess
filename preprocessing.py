@@ -20,7 +20,6 @@ import numpy as np
 import scipy
 import yaml
 from osgeo import gdal, ogr, osr
-from osgeo_utils.gdal_pansharpen import gdal_pansharpen
 from tqdm import tqdm
 
 gdal.UseExceptions()
@@ -459,24 +458,24 @@ def denoise_and_calibrate(
     return out_rgb, out_pan
 
 
-def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
-    """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
+# def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
+#     """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
 
-    pansharp_output = Path(f"{image_label}_PXS.tif")
-    gdal_pansharpen(
-        pan_name=str(pan),
-        spectral_names=[str(rgb)],
-        dst_filename=pansharp_output,
-        resampling="bilinear",
-        spat_adjust="intersection",
-        num_threads="ALL_CPUS",
-        nodata_value=NODATA,
-        creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
-        progress_callback=None,
-    )
-    compute_stats(pansharp_output)
+#     pansharp_output = Path(f"{image_label}_PXS.tif")
+#     gdal_pansharpen(
+#         pan_name=str(pan),
+#         spectral_names=[str(rgb)],
+#         dst_filename=pansharp_output,
+#         resampling="bilinear",
+#         spat_adjust="intersection",
+#         num_threads="ALL_CPUS",
+#         nodata_value=NODATA,
+#         creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
+#         progress_callback=None,
+#     )
+#     compute_stats(pansharp_output)
 
-    return pansharp_output
+#     return pansharp_output
 
 
 def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
@@ -518,10 +517,10 @@ def merge(config: dict):
     tmp_dir = merge_dir / "tmp"
     tmp_dir.mkdir(exist_ok=True, parents=True)
 
-    img_types = ["RGB", "PAN", "PXS"]
+    img_types = ["RGB", "PAN"]
 
     img_paths = {img_type: [] for img_type in img_types}
-    mask_paths = {img_type: [] for img_type in ["PAN", "RGB"]}
+    mask_paths = {img_type: [] for img_type in img_types}
 
     # Retrieve image and mask paths
     for label in config["products"]:
@@ -533,7 +532,7 @@ def merge(config: dict):
             img_paths[img_type].append(
                 [path for path in img_product_paths if img_type in path.name][0]
             )
-            if img_type in ["PAN", "RGB"] and len(mask_product_paths) > 0:
+            if img_type in img_types and len(mask_product_paths) > 0:
                 mask_paths[img_type].append(
                     [path for path in mask_product_paths if img_type in path.name][0]
                 )
@@ -554,57 +553,31 @@ def merge(config: dict):
             "PREDICTOR=2",
         ]
 
-        if img_type in ["RGB", "PAN"]:
-            # Merge snow masks
-            if len(mask_paths[img_type]) != 0:
-                masks_to_merge = [str(p) for p in mask_paths[img_type]]
-                output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
-                mask_command = [
-                    "gdal_merge.py",
-                    "-o",
-                    str(output_mask),
-                    "-n",
-                    "0",  # Treat 0 as NoData
-                    "-co",
-                    "COMPRESS=LZW",
-                    "-co",
-                    "PREDICTOR=2",
-                ]
-                subprocess.run(
-                    mask_command + masks_to_merge,
-                    check=True,
-                )
-
-            # Merge images
+        # Merge snow masks
+        if len(mask_paths[img_type]) != 0:
+            masks_to_merge = [str(p) for p in mask_paths[img_type]]
+            output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
+            mask_command = [
+                "gdal_merge.py",
+                "-o",
+                str(output_mask),
+                "-n",
+                "0",  # Treat 0 as NoData
+                "-co",
+                "COMPRESS=LZW",
+                "-co",
+                "PREDICTOR=2",
+            ]
             subprocess.run(
-                img_command + imgs_to_merge,
+                mask_command + masks_to_merge,
                 check=True,
             )
 
-        else:
-            img_command.remove("-a_nodata")
-            img_command.remove("0")
-            subprocess.run(
-                img_command + imgs_to_merge,
-                check=True,
-            )
-
-            # Set band 4 as transparency band
-            subprocess.run(
-                [
-                    "gdal_edit",
-                    "-colorinterp_1",
-                    "red",
-                    "-colorinterp_2",
-                    "green",
-                    "-colorinterp_3",
-                    "blue",
-                    "-colorinterp_4",
-                    "alpha",
-                    str(output_img),
-                ],
-                check=True,
-            )
+        # Merge images
+        subprocess.run(
+            img_command + imgs_to_merge,
+            check=True,
+        )
 
 
 def read_config(config_file: str):
@@ -687,11 +660,21 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
 
 
 def main(config_file: str, delete_tmp: bool = False):
-    """Main process: crop -> denoise -> calib -> pansharp -> reproj"""
+    """Main process: crop -> denoise -> calib -> reproj"""
 
     config = read_config(config_file)
 
-    for label in (pbar := tqdm(config["products"], disable=False)):
+    # Skip already processed product
+    products = []
+    config["project_dir"].mkdir(parents=True, exist_ok=True)
+    subdirs = [d.name for d in config["project_dir"].iterdir() if d.is_dir()]
+    for product in config["products"]:
+        if product in subdirs:
+            print(f"Product {product} has already been processed, skipping.")
+        else:
+            products.append(product)
+
+    for label in (pbar := tqdm(products, disable=False)):
         pbar.set_postfix_str(label)
 
         # Create output directory and tmp for intermediate images
@@ -723,12 +706,10 @@ def main(config_file: str, delete_tmp: bool = False):
             config["rgb_percentile"],
             config["region_of_interest"],
         )
-        pxs = pansharpen(rgb, pan, label)
 
         # Reproject and write to absolute path in "out_dir"
         reproject(rgb, out_dir, config["region_of_interest"], 40)
         reproject(pan, out_dir, config["region_of_interest"], 10)
-        reproject(pxs, out_dir, config["region_of_interest"], 10)
 
     # Clean files
     if delete_tmp:
