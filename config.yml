@@ -24,7 +24,7 @@ products:
 
 # Denoise parameter
 # Percentile is used to set the noise threshold for each band. For a chosen percentile X, noise thresold is set as t = median(band < X) 
-# For example, is we used the 80th percentile, we set the threshold as the median of the 20% lowest value of the image band. 
+# For example, is we used the 80th percentile, we set the threshold as the median of the 80% lowest value of the image band. 
 pan_percentile: 80 
 rgb_percentile: 10
 
