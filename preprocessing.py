@@ -363,8 +363,9 @@ def denoise(
     ds_noise = None
 
     # Crop mask to zone
+    cropped_noise_path = f"{img_type}_NOISE_MASK_CROPPED.tif"
     gdal.Warp(
-        noise_path,
+        cropped_noise_path,
         noise_path,
         xRes=x_res,
         yRes=y_res,
@@ -377,7 +378,7 @@ def denoise(
         creationOptions=["COMPRESS=LZW"],
         multithread=True,
     )
-
+    os.replace(cropped_noise_path, noise_path)
     return img, nodata_mask
 
 
@@ -631,7 +632,8 @@ def read_config(config_file: str):
     ):
         raise FileNotFoundError(str(config["region_of_interest"]))
 
-    config["rge_alti"] = Path(config["rge_alti"])
+    if "rge_alti" in config.keys():
+        config["rge_alti"] = Path(config["rge_alti"])
     if "rge_alti" in config.keys() and not config["rge_alti"].exists():
         raise FileNotFoundError(str(config["rge_alti"]))
 
