@@ -2,7 +2,7 @@
 ############################################################################
 # SDGSAT-1 Preprocessing: crop -> denoise -> calib -> pansharp -> reproj
 #
-# Authors: Tom Brunelle, Vincent Delbar / La TeleScop
+# Authors: Tom Brunelle, Vincent Delbar, Camille Lhenry / La TeleScop
 # Date: 2025-02-26
 # License: GPLv3
 # Version: 0.4
@@ -20,7 +20,6 @@ import numpy as np
 import scipy
 import yaml
 from osgeo import gdal, ogr, osr
-from osgeo_utils.gdal_pansharpen import gdal_pansharpen
 from tqdm import tqdm
 
 gdal.UseExceptions()
@@ -31,9 +30,9 @@ DEFAULT_CONFIG = Path(__file__).parent / "config.yml"
 
 # For RGB to grayscale transform
 RGB_WEIGHTS = (0.2989, 0.587, 0.114)
-# Value to filter noise
-RGB_THRESHOLD = 5  # after grayscale conversion
-PAN_THRESHOLD = 4
+
+# SDGSAT No signal value
+NO_SIGNAL = 1
 
 # Calibration values = {Band : (Gain, Bias)}
 CALIB_RGB = {
@@ -72,16 +71,28 @@ def build_overviews(image: Path, levels: list[int], alg: str = "average"):
     ds = None
 
 
+def compute_raster_extent(raster_src: gdal.Dataset):
+    """Compute raster extent with gdal"""
+
+    gt = raster_src.GetGeoTransform()
+    xsize, ysize = raster_src.RasterXSize, raster_src.RasterYSize
+
+    min_x = gt[0]
+    max_y = gt[3]
+    max_x = gt[0] + gt[1] * xsize
+    min_y = gt[3] + gt[5] * ysize  # gt[5] is negative
+
+    return (min_x, min_y, max_x, max_y)
+
+
 def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
     """Compute projwin from intersection of vector extent and raster extent"""
 
     # Open raster and get GeoTransform
     raster_ds = gdal.Open(raster, gdal.GA_ReadOnly)
-    gt = raster_ds.GetGeoTransform()
-    xsize, ysize = raster_ds.RasterXSize, raster_ds.RasterYSize
     spatial_ref = osr.SpatialReference()
     spatial_ref.ImportFromWkt(raster_ds.GetProjection())
-    raster_ds = None
+
     # Reproject ROI layer to image SRS in order to get correct BBOX
     epsg = spatial_ref.GetAttrValue("AUTHORITY", 1)
     # Use ogr2ogr because it's a lot simpler than using OGR python API
@@ -95,10 +106,10 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
     vector_ds = None
 
     # Compute raster extent
-    raster_min_x = gt[0]
-    raster_max_y = gt[3]
-    raster_max_x = gt[0] + gt[1] * xsize
-    raster_min_y = gt[3] + gt[5] * ysize  # gt[5] is negative
+    raster_min_x, raster_min_y, raster_max_x, raster_max_y = compute_raster_extent(
+        raster_ds
+    )
+    raster_ds = None
 
     # Compute intersection (ensure correct min/max order)
     ulx = max(raster_min_x, vector_extent[0])  # Upper Left X
@@ -116,16 +127,167 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
 def crop(rgb: Path, pan: Path, shape: Path, image_label: str) -> tuple[Path]:
     """Crop RGB and PAN images to vector layer extent using GDAL Translate"""
 
-    # print(f"GDAL Translate crop image {rgb}")
     projwin = get_projwin_intersection(shape, pan)
     out_rgb = Path(f"{image_label}_RGB_CROP.tif")
     options = COMPRESS + ["PHOTOMETRIC=RGB"]
     gdal.Translate(out_rgb, rgb, projWin=projwin, creationOptions=options)
-    # print(f"GDAL Translate crop image {pan}")
     out_pan = Path(f"{image_label}_PAN_CROP.tif")
     gdal.Translate(out_pan, pan, projWin=projwin, creationOptions=COMPRESS)
 
     return out_rgb, out_pan
+
+
+def crop_RGE_alti(rgb_src: gdal.Dataset, rge_alti_path: str):
+    """Reproject and crop RGE alti to RGB extent"""
+
+    # Get rgb extent, resolution and epsg
+    rgb_extent = compute_raster_extent(rgb_src)
+    gt = rgb_src.GetGeoTransform()
+    x_res, y_res = gt[1], -gt[5]
+    spatial_ref = osr.SpatialReference()
+    spatial_ref.ImportFromWkt(rgb_src.GetProjection())
+    epsg = spatial_ref.GetAttrValue("AUTHORITY", 1)
+
+    # Crop RGE alti in rgb extent
+    crop_rge_alti_path = "RGEALTI_2_5M_CROP.tif"
+    gdal.WarpOptions()
+    gdal.Warp(
+        str(crop_rge_alti_path),
+        str(rge_alti_path),
+        format="GTiff",
+        srcSRS="EPSG:2154",
+        dstSRS=f"EPSG:{epsg}",
+        xRes=x_res,
+        yRes=y_res,
+        outputBounds=rgb_extent,
+        resampleAlg=RESAMPLING_ALG,
+        multithread=True,
+        creationOptions=COMPRESS,
+    )
+
+    # Load RGE alti in array
+    crop_rge_alti = gdal.Open(crop_rge_alti_path, gdal.GA_ReadOnly).ReadAsArray()
+
+    return crop_rge_alti
+
+
+def mask_snow(
+    rgb_path: str,
+    pan_path: str,
+    rge_alti_path: str,
+    altitude_min: int,
+    altitude_max: int,
+    cutline: str,
+):
+    """Create snow mask for RGB and PAN using RGE alti 5 m"""
+
+    rgb_src = gdal.Open(str(rgb_path), gdal.GA_ReadOnly)
+    rgb_gt = rgb_src.GetGeoTransform()
+    rgb_x_res, rgb_y_res = rgb_gt[1], -rgb_gt[5]
+
+    # Reproject and crop RGE alti to RGB extent
+    rge_alti = crop_RGE_alti(rgb_src, rge_alti_path)
+
+    # Prepare mask output
+    rgb_mask_path = "RGB_SNOW_MASK.tif"
+    driver = gdal.GetDriverByName("GTiff")
+    mask_src = driver.Create(
+        str(rgb_mask_path),
+        rgb_src.RasterXSize,
+        rgb_src.RasterYSize,
+        1,
+        gdal.GDT_Byte,
+        options=["COMPRESS=LZW"],
+    )
+
+    mask_src.SetGeoTransform(rgb_src.GetGeoTransform())
+    mask_src.SetProjection(rgb_src.GetProjection())
+
+    # Read rgb data
+    rgb = rgb_src.ReadAsArray()
+    red, blue, green = rgb[0, :, :], rgb[1, :, :], rgb[2, :, :]
+    nodata_mask = (rgb.sum(axis=0) == 0).astype(bool)
+
+    # Create snow mask
+    # Pixel is detected as snow pixel if its satisfy the following conditions:
+    rgb_snow_mask = (
+        # 2. Red band is twice superior as blue and green bands
+        (red > 2 * blue) & (red > 2 * green)
+    ).astype(np.uint8)
+
+    # 3. To ensure that we do not remove to much pixel in city area, mask is applied only on high altitude
+    rgb_snow_mask[rge_alti < altitude_min] = 0
+
+    # 4. Pixels above the maximum altitude are considered as snow
+    rgb_snow_mask[rge_alti > altitude_max] = 1
+
+    # 5. Remove isolated pixels (considered as snow or not) in snow mask
+    rgb_snow_mask = remove_isolated_pixels(rgb_snow_mask, max_neighbors=3)
+    rgb_snow_mask = (~rgb_snow_mask.astype(np.bool)).astype(np.uint8)
+    rgb_snow_mask = remove_isolated_pixels(rgb_snow_mask, max_neighbors=3)
+    rgb_snow_mask = (~rgb_snow_mask.astype(np.bool)).astype(np.uint8)
+
+    # Write snow mask to file
+    rgb_snow_mask = np.where(nodata_mask, 0, rgb_snow_mask)
+    mask_src.WriteArray(rgb_snow_mask)
+
+    # Warp snow mask for pan image
+    pan_mask_path = str(rgb_mask_path).replace("RGB", "PAN")
+    pan_src = gdal.Open(str(pan_path), gdal.GA_ReadOnly)
+    pan_extent = compute_raster_extent(pan_src)
+    pan_gt = pan_src.GetGeoTransform()
+    pan_x_res, pan_y_res = pan_gt[1], -pan_gt[5]
+
+    # Close gdal dataset before using it with gdal.Warp
+    mask_src = None
+
+    # Crop masks to zone and reproject in Lambert-93
+    gdal.Warp(
+        pan_mask_path,
+        str(rgb_mask_path),
+        xRes=pan_x_res,
+        yRes=pan_y_res,
+        dstSRS=SRS,
+        targetAlignedPixels=True,
+        outputBounds=pan_extent,
+        cutlineDSName=str(cutline),
+        cropToCutline=True,
+        resampleAlg=RESAMPLING_ALG,
+        outputType=gdal.GDT_Byte,
+        creationOptions=["COMPRESS=LZW"],
+        multithread=True,
+    )
+    gdal.Warp(
+        str(rgb_mask_path),
+        str(rgb_mask_path),
+        xRes=rgb_x_res,
+        yRes=rgb_y_res,
+        dstSRS=SRS,
+        targetAlignedPixels=True,
+        cutlineDSName=str(cutline),
+        cropToCutline=True,
+        resampleAlg=RESAMPLING_ALG,
+        outputType=gdal.GDT_Byte,
+        creationOptions=["COMPRESS=LZW"],
+        multithread=True,
+    )
+
+    pan_src, rgb_src = None, None
+
+
+def set_noise_threshold(img: np.ndarray, percentile_value: int):
+    """Set noise thresholds for each band (method A)"""
+    band_nb = img.shape[0]
+    thresholds = []
+    for i in range(band_nb):
+        band = img[i, :, :]
+        band = band[(band != NODATA) & (band != NO_SIGNAL)]
+        percentile = np.percentile(band, percentile_value)
+        band = band[band <= percentile]
+        threshold = np.median(band)
+        thresholds.append(threshold)
+
+    return thresholds
 
 
 def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.ndarray:
@@ -138,39 +300,96 @@ def remove_isolated_pixels(bin_image: np.ndarray, max_neighbors: int = 1) -> np.
     return mask
 
 
-def rgb_denoise(rgb: np.ndarray, threshold: int = RGB_THRESHOLD) -> tuple[np.ndarray]:
-    """Denoise RGB, transform to grayscale, apply threshold, remove isolated pixels"""
+def denoise(
+    img: np.ndarray,
+    src: gdal.Dataset,
+    percentile_value: int,
+    cutline: str,
+    img_type: str = "PAN",
+) -> tuple[np.ndarray]:
+    """Denoising images using threshold computed from percentile and remove isolated pixels"""
+
+    if img_type == "PAN":
+        nb_bands = 2
+        bn_descs = ["PL", "PH"]
+    else:
+        nb_bands = 3
+        bn_descs = ["R", "G", "B"]
+
+    gt = src.GetGeoTransform()
+    x_res, y_res = gt[1], -gt[5]
+
+    noise_mask = np.zeros_like(img, dtype=np.int8)
+
+    # Prepare output noise mask dataset
+    noise_path = f"{img_type}_NOISE_MASK.tif"
+    driver = gdal.GetDriverByName("GTiff")
+    ds_noise = driver.Create(
+        noise_path,
+        src.RasterXSize,
+        src.RasterYSize,
+        nb_bands,
+        gdal.GDT_Byte,
+        options=["COMPRESS=LZW"],
+    )
+    ds_noise.SetGeoTransform(src.GetGeoTransform())
+    ds_noise.SetProjection(src.GetProjection())
+
+    # Get noise threshold per band
+    thresholds = set_noise_threshold(img, percentile_value=percentile_value)
 
     # Check where all bands are nodata (SDGSAT nodata is 0)
-    nodata_mask = (rgb.sum(axis=0) == 0).astype(bool)
-    # Compute grayscale aka brightness
-    weights = np.array(RGB_WEIGHTS, dtype=np.float32)
-    weights = np.expand_dims(weights, (1, 2))
-    grayscale = np.multiply(weights, rgb).sum(axis=0)
-    # Mask
-    valid_pixels = np.where((grayscale > threshold) & ~nodata_mask, 1, 0)
-    valid_pixels = remove_isolated_pixels(valid_pixels)
-    # Set to one outside of valid pixel mask
-    rgb = np.where(valid_pixels, rgb, 1)
+    nodata_mask = (img.sum(axis=0) == 0).astype(bool)
 
-    return rgb, nodata_mask
+    for i in range(nb_bands):
+        nosignal_mask = (img[i] == NO_SIGNAL).astype(bool)
 
-
-def pan_denoise(pan: np.ndarray, threshold: int = PAN_THRESHOLD) -> tuple[np.ndarray]:
-    """Denoising PAN: apply threshold to both bands LH / PH, remove isolated pixels"""
-
-    # Check where all bands are nodata (SDGSAT nodata is 0)
-    nodata_mask = (pan.sum(axis=0) == 0).astype(bool)
-    for i in range(2):
-        valid_pixels = np.where((pan[i] > threshold) & ~nodata_mask, 1, 0)
+        valid_pixels = np.where((img[i] > thresholds[i]) & ~nodata_mask, 1, 0)
         valid_pixels = remove_isolated_pixels(valid_pixels)
-        # Set to one outside of valid pixels mask
-        pan[i] = np.where(valid_pixels, pan[i], 1)
 
-    return pan, nodata_mask
+        # Set pixel value to NO_SIGNAL outside of valid pixels mask
+        img[i] = np.where(valid_pixels, img[i], NO_SIGNAL)
+
+        # fill noise mask
+        noise_mask[i] = np.where(valid_pixels, 0, 1)
+        noise_mask[i] = np.where(nosignal_mask, 0, noise_mask[i])
+        noise_mask[i] = np.where(nodata_mask, 0, noise_mask[i])
+
+    # Save noise mask
+    for bn, bn_desc in zip(range(nb_bands), bn_descs):
+        ds_noise.GetRasterBand(bn + 1).WriteArray(noise_mask[bn])
+        ds_noise.GetRasterBand(bn + 1).SetDescription(bn_desc)
+
+    ds_noise = None
+
+    # Crop mask to zone
+    cropped_noise_path = f"{img_type}_NOISE_MASK_CROPPED.tif"
+    gdal.Warp(
+        cropped_noise_path,
+        noise_path,
+        xRes=x_res,
+        yRes=y_res,
+        dstSRS=SRS,
+        cutlineDSName=str(cutline),
+        targetAlignedPixels=True,
+        cropToCutline=True,
+        resampleAlg=RESAMPLING_ALG,
+        outputType=gdal.GDT_Byte,
+        creationOptions=["COMPRESS=LZW"],
+        multithread=True,
+    )
+    os.replace(cropped_noise_path, noise_path)
+    return img, nodata_mask
 
 
-def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]:
+def denoise_and_calibrate(
+    rgb: Path,
+    pan: Path,
+    image_label: str,
+    pan_percentile: int,
+    rgb_percentile: int,
+    cutline: str,
+) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with Numpy
     Using the following formula : L = DN * Gain + Bias
@@ -181,7 +400,6 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     dtype = gdal.GDT_Float32
     driver = gdal.GetDriverByName("GTiff")
 
-    # print(f"Numpy denoise and compute absolute band calibration of image {rgb}")
     ds_rgb = gdal.Open(str(rgb), gdal.GA_ReadOnly)
     nbands = ds_rgb.RasterCount
     assert nbands == len(CALIB_RGB), "RGB band count does not match calib values dict"
@@ -196,9 +414,10 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
 
     # Compute and write each calibrated band one by one
     data = ds_rgb.ReadAsArray().astype(np.float32)
+
+    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, cutline, img_type="RGB")
     # Always close GDAL datasets !
     ds_rgb = None
-    data, nodata_mask = rgb_denoise(data)
     for bn, (gain, bias) in CALIB_RGB.items():
         # Numpy array index starts at 0, and gdal band index starts at 1
         array = np.where(data[bn - 1] > 1, (data[bn - 1] * gain + bias) * 1e5, 1)
@@ -211,20 +430,22 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
         out_band.SetNoDataValue(NODATA)
     out_ds_rgb = None
 
-    # print(f"Numpy denoise compute absolute band calibration of image {pan}")
     ds_pan = gdal.Open(str(pan), gdal.GA_ReadOnly)
-    cols, rows = ds_pan.RasterXSize, ds_pan.RasterYSize
+
     # Prepare output PAN dataset
     out_pan = Path(f"{image_label}_PAN_CALIB.tif")
-    out_ds_pan = driver.Create(str(out_pan), cols, rows, 1, dtype, options=COMPRESS)
+    out_ds_pan = driver.Create(
+        str(out_pan), ds_pan.RasterXSize, ds_pan.RasterYSize, 1, dtype, options=COMPRESS
+    )
     out_ds_pan.SetGeoTransform(ds_pan.GetGeoTransform())
     out_ds_pan.SetProjection(ds_pan.GetProjection())
 
     # Read data
     data = ds_pan.ReadAsArray().astype(np.float32)
-    ds_pan = None
+
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
-    data, nodata_mask = pan_denoise(data)
+    data, nodata_mask = denoise(data, ds_pan, pan_percentile, cutline, img_type="PAN")
+
     # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
         array = np.where(data[bn - 1] > 1, (data[bn - 1] * gain + bias) * 1e5, 1)
@@ -232,38 +453,37 @@ def denoise_and_calibrate(rgb: Path, pan: Path, image_label: str) -> tuple[Path]
     arr_mean = np.mean(data, axis=0)
     out_ds_pan.GetRasterBand(1).WriteArray(arr_mean)
     out_ds_pan.GetRasterBand(1).SetNoDataValue(NODATA)
-    out_ds_pan = None
+
+    out_ds_pan, ds_pan = None, None
 
     return out_rgb, out_pan
 
 
-def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
-    """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
+# def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
+#     """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
 
-    pansharp_output = Path(f"{image_label}_PXS.tif")
-    gdal_pansharpen(
-        pan_name=str(pan),
-        spectral_names=[str(rgb)],
-        dst_filename=pansharp_output,
-        resampling="bilinear",
-        spat_adjust="intersection",
-        num_threads="ALL_CPUS",
-        nodata_value=NODATA,
-        creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
-        progress_callback=None,
-    )
-    compute_stats(pansharp_output)
+#     pansharp_output = Path(f"{image_label}_PXS.tif")
+#     gdal_pansharpen(
+#         pan_name=str(pan),
+#         spectral_names=[str(rgb)],
+#         dst_filename=pansharp_output,
+#         resampling="bilinear",
+#         spat_adjust="intersection",
+#         num_threads="ALL_CPUS",
+#         nodata_value=NODATA,
+#         creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
+#         progress_callback=None,
+#     )
+#     compute_stats(pansharp_output)
 
-    return pansharp_output
+#     return pansharp_output
 
 
 def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     """Reprojection with forced target resolution and clip / crop to cutline"""
 
-    # print(f"GDAL Warp reproject image {image}")
     out_file = out_dir / (image.stem + "_REPROJ.tif")
     is_pxs = image.stem.endswith("_PXS")
-    gdal.WarpOptions()
     gdal.Warp(
         str(out_file),
         str(image),
@@ -288,29 +508,140 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
     return out_file
 
 
+def merge(config: dict):
+    """Merge reprojected images and snow masks"""
+    print("Merging reprojected images...")
+
+    merge_dir = config["project_dir"] / "_".join(config["products"][0].split("_")[:3])
+    merge_dir.mkdir(exist_ok=True, parents=True)
+
+    tmp_dir = merge_dir / "tmp"
+    tmp_dir.mkdir(exist_ok=True, parents=True)
+
+    img_types = ["RGB", "PAN"]
+
+    img_paths = {img_type: [] for img_type in img_types}
+    mask_paths = {img_type: [] for img_type in img_types}
+
+    # Retrieve image and mask paths
+    for label in config["products"]:
+        out_dir = config["project_dir"] / label
+        out_tmp_dir = config["project_dir"] / label / "tmp"
+        img_product_paths = list(out_dir.glob("*.tif"))
+        mask_product_paths = list(out_tmp_dir.glob("*SNOW_MASK.tif"))
+        for img_type in img_types:
+            img_paths[img_type].append(
+                [path for path in img_product_paths if img_type in path.name][0]
+            )
+            if img_type in img_types and len(mask_product_paths) > 0:
+                mask_paths[img_type].append(
+                    [path for path in mask_product_paths if img_type in path.name][0]
+                )
+
+    # Merge each image type
+    for img_type in img_types:
+        output_img = merge_dir / f"{merge_dir.name}_{img_type}.tif"
+        imgs_to_merge = [str(p) for p in img_paths[img_type]]
+        img_command = [
+            "gdal_merge.py",
+            "-o",
+            str(output_img),
+            "-a_nodata",
+            "0",
+            "-co",
+            "COMPRESS=LZW",
+            "-co",
+            "PREDICTOR=2",
+        ]
+
+        # Merge snow masks
+        if len(mask_paths[img_type]) != 0:
+            masks_to_merge = [str(p) for p in mask_paths[img_type]]
+            output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
+            mask_command = [
+                "gdal_merge.py",
+                "-o",
+                str(output_mask),
+                "-n",
+                "0",  # Treat 0 as NoData
+                "-co",
+                "COMPRESS=LZW",
+                "-co",
+                "PREDICTOR=2",
+            ]
+            subprocess.run(
+                mask_command + masks_to_merge,
+                check=True,
+            )
+
+        # Merge images
+        subprocess.run(
+            img_command + imgs_to_merge,
+            check=True,
+        )
+
+
 def read_config(config_file: str):
     """Load configuration and raises errors if needed"""
 
     with open(config_file, "r") as f:
         config = yaml.safe_load(f)
 
-    try:
-        project_dir = Path(config["project_dir"])
-        roi = Path(config["region_of_interest"])
-        images_dir = Path(config["images_dir"])
-    except TypeError as e:
-        raise ValueError(f"Missing or malformed config in {config_file}") from e
+    # Check mandatory keys
+    mandatory_keys = [
+        "project_dir",
+        "images_dir",
+        "products",
+        "pan_percentile",
+        "rgb_percentile",
+    ]
+    for key in mandatory_keys:
+        if key not in config:
+            raise ValueError(f"Missing key {key} in config file")
 
-    project_dir.mkdir(parents=True, exist_ok=True)
-    if not images_dir.exists():
-        raise FileNotFoundError(str(images_dir))
-    if not roi.exists():
-        raise FileNotFoundError(str(roi))
-    image_labels = config["products"]
-    if not image_labels:
-        raise ValueError("Missing images to process in config file")
+    # Check percentile value
+    if not (0 <= config["pan_percentile"] <= 100):
+        raise ValueError(
+            f"PAN percentile value must be between 0 and 100, got {config['pan_percentile']}"
+        )
+    if not (0 <= config["rgb_percentile"] <= 100):
+        raise ValueError(
+            f"RGB percentile value must be between 0 and 100, got {config['rgb_percentile']}"
+        )
 
-    return project_dir, roi, images_dir, image_labels
+    # Check mandatory keys for snow products
+    if "snow_products" in config.keys():
+        mandatory_keys = ["rge_alti", "altitude_min", "altitude_max"]
+        for key in mandatory_keys:
+            if key not in config:
+                raise ValueError(
+                    f"Missing key {key} in config file to mask snow products"
+                )
+    else:
+        config["snow_products"] = []
+
+    # Check paths
+    config["images_dir"] = Path(config["images_dir"])
+    if not config["images_dir"].exists():
+        raise FileNotFoundError(str(config["images_dir"]))
+
+    config["region_of_interest"] = Path(config["region_of_interest"])
+    if (
+        "region of interest" in config.keys()
+        and not config["region_of_interest"].exists()
+    ):
+        raise FileNotFoundError(str(config["region_of_interest"]))
+
+    if "rge_alti" in config.keys():
+        config["rge_alti"] = Path(config["rge_alti"])
+    if "rge_alti" in config.keys() and not config["rge_alti"].exists():
+        raise FileNotFoundError(str(config["rge_alti"]))
+
+    # Create output dir
+    config["project_dir"] = Path(config["project_dir"])
+    config["project_dir"].mkdir(parents=True, exist_ok=True)
+
+    return config
 
 
 def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
@@ -330,38 +661,65 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
     return rgb, pan
 
 
-def main(config_file: str, delete_tmp: bool = True):
-    """Main process: crop -> denoise -> calib -> pansharp -> reproj"""
+def main(config_file: str, delete_tmp: bool = False):
+    """Main process: crop -> denoise -> calib -> reproj"""
 
-    project_dir, roi, images_dir, image_labels = read_config(config_file)
+    config = read_config(config_file)
 
-    for label in (pbar := tqdm(image_labels, disable=False)):
-        # print(f"Processing image {label}")
+    # Skip already processed product
+    products = []
+    config["project_dir"].mkdir(parents=True, exist_ok=True)
+    subdirs = [d.name for d in config["project_dir"].iterdir() if d.is_dir()]
+    for product in config["products"]:
+        if product in subdirs:
+            print(f"Product {product} has already been processed, skipping.")
+        else:
+            products.append(product)
+
+    for label in (pbar := tqdm(products, disable=False)):
         pbar.set_postfix_str(label)
 
         # Create output directory and tmp for intermediate images
-        out_dir = project_dir / label
+        out_dir = config["project_dir"] / label
         tmp_dir = out_dir / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         # Exec script in tmp dir in order to use relative paths
         os.chdir(tmp_dir)
 
-        rgb, pan = get_images_path(images_dir, label)
+        rgb, pan = get_images_path(config["images_dir"], label)
 
         # Main steps, write output to "label/tmp"
-        rgb, pan = crop(rgb, pan, roi, label)
-        rgb, pan = denoise_and_calibrate(rgb, pan, label)
-        pxs = pansharpen(rgb, pan, label)
+        rgb, pan = crop(rgb, pan, config["region_of_interest"], label)
+        if label in config["snow_products"]:
+            mask_snow(
+                rgb,
+                pan,
+                config["rge_alti"],
+                config["altitude_min"],
+                config["altitude_max"],
+                config["region_of_interest"],
+            )
+
+        rgb, pan = denoise_and_calibrate(
+            rgb,
+            pan,
+            label,
+            config["pan_percentile"],
+            config["rgb_percentile"],
+            config["region_of_interest"],
+        )
 
         # Reproject and write to absolute path in "out_dir"
-        reproject(rgb, out_dir, roi, 40)
-        reproject(pan, out_dir, roi, 10)
-        reproject(pxs, out_dir, roi, 10)
+        reproject(rgb, out_dir, config["region_of_interest"], 40)
+        reproject(pan, out_dir, config["region_of_interest"], 10)
 
-        # Clean files
-        if delete_tmp:
-            shutil.rmtree(tmp_dir)
-        # print("\n")
+    # Clean files
+    if delete_tmp:
+        shutil.rmtree(tmp_dir)
+
+    # Merging image and mask if necessary
+    if config["merge"]:
+        merge(config)
 
 
 if __name__ == "__main__":

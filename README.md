@@ -21,17 +21,27 @@ python preprocessing.py
 ```mermaid
 flowchart LR
     A[Crop] --> B
-    B[Denoise] --> C
-    C[Calibration] --> D
-    D[Pansharpening] --> E
-    E[Reprojection]
+    B[Mask snow*] --> C
+    C[Denoise] --> D
+    D[Calibration] --> E
+    E[Reprojection] --> F
+    F[Fusion]
 ```
+(*) : Création d'un masque neige seulement si le produit est listé dans la clé `snow_products` du fichier [config](config.yml).
+
+### Masquage des pixels enneigés (optionnel)
+Calcul de masques neige pour les produits listés dans la clé `snow_products` avec comme paramètres les clés `altitude_max`, `altitude_min` et `rge_alti` du fichier config.
+* Un pixel est considéré comme enneigé si sa valeur dans la bande rouge est deux fois plus élevée que sa valeur dans la bande verte **et** sa valeur dans la bande bleu.
+* De plus, tout les pixels dont l'altitude est supérieure à la valeur de la clé `altitude_max` sont considérés comme enneigé.
+* Un pixel dont l'altitude est inférieure à la valeur `altitude_min` n'est pas considéré comme enneigé, même s'il satisfait la première condition.
+* Les pixels isolées dans le masque neige sont supprimés.
+
+Remarque : À ce stade du traitement, les pixels enneigés ne sont pas supprimés des images. Toutefois, des masques de neige sont fournis à l'utilisateur pour permettre une exploitation ultérieure.
 
 ### Suppression du bruit
 
-- Application d'un seuil aux bandes PL et PH pour l'image panchromatique
-- Application d'un seuil sur RGB convertie en nuance de gris (0.2989 × B + 0.5870 × G + 0.1140 × R)
-- Suppression des pixels isolés
+- Calcul et application d'un seuil par bande pour les images PAN et RGB selon les paramètres `pan_percentile` et `rgb_percentile` du fichier [config](config.yml).
+- Suppression des pixels isolés.
 
 ### Calibration radiométrique
 
@@ -50,7 +60,7 @@ Avec les valeurs (mise à jour Février 2025) :
 On obtient la radiance apparente : W/m²/sr/μm
 Que l'on multiplie par 10^5 pour la convertir en unité : nW/cm²/sr/μm
 
-N.B. la bande rouge est exceptionnellement large pour ce capteur  
+N.B. la bande rouge est exceptionnellement large pour ce capteur
 ![Spectral response](https://ars.els-cdn.com/content/image/1-s2.0-S156984322400102X-gr3.jpg)
 
 Source : <https://doi.org/10.1016/j.jag.2024.103748>.
@@ -65,13 +75,31 @@ Les images sont parfois dans 2 systèmes de projection différents :
 Reprojection dans le système légal RGF93 Lambert 93 (EPSG:2154)
 
 ### Fusion
+L'algorithme permet également de fusionner les images prétraitées ainsi que les masques de neige, à l'intérieur des limites définies par la clé `region_of_interest` du fichier [config](config.yml).
+Pour effectuer cette fusion, il suffit de renseigner **uniquement** les images concernées dans la clé `products` (toutes celles listées seront fusionnées), et de définir la clé `merge` sur `true`.
 
-Dans le cas où il faut fusionner deux tuiles afin de couvrir l'ensemble du territoire.  
-Les traitements sont réalisés indépendamment sur chaque image.  
-On peut ensuite les fusionner avec gdal_merge :
+### Dossier résultat
+Le dossier résultat présente l'arborescence suivante:
 
-```sh
-label="KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A"
-images=("$label"_A/"$label"_A_PAN_CALIB_REPROJ.tif "$label"_B/"$label"_B_PAN_CALIB_REPROJ.tif)
-gdal_merge.py $images -o "$label"_AB_PAN.tif -a_nodata 0 -co COMPRESS=LZW -co PREDICTOR=2
 ```
+resultats/
+├── produit_XX/
+    ├── tmp/
+        ├── XX_PAN_CALIB.tif
+        ├── XX_PAN_CROP.tif
+        ├── XX_PXS.tif
+        ├── XX_RGB_CALIB.tif
+        ├── XX_RGB_CROP.tif
+        ├── PAN_NOISE_MASK.tif
+        ├── PAN_SNOW_MASK
+        ├── RGB_NOISE_MASK.tif
+        ├── RGB_SNOW_MASK.tif
+        └── RGEALTI_2_5M_CROP.tif
+    ├── XX_PAN_CALIB_REPROJ.tif
+    ├── XX_PXS_CALIB_REPROJ.tif
+    └── XX_RGB_CALIB_REPROJ.tif
+
+├── produit_YY/
+.
+```
+Chaque produit prétraités comprend sont propre dossier avec les images prétraitées (RGB, PAN, PXS) à la racine et un dossier temporaire comprenant notamment les masques bruit et neige pour chaque image.
