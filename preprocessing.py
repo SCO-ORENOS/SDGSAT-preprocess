@@ -47,7 +47,6 @@ CALIB_PAN = {
 
 # Settings to warp final images
 NODATA = 0
-SRS = "EPSG:2154"
 RESAMPLING_ALG = "near"
 
 COMPRESS = ["COMPRESS=LZW", "PREDICTOR=2"]
@@ -155,7 +154,6 @@ def crop_RGE_alti(rgb_src: gdal.Dataset, rge_alti_path: str):
         str(crop_rge_alti_path),
         str(rge_alti_path),
         format="GTiff",
-        srcSRS="EPSG:2154",
         dstSRS=f"EPSG:{epsg}",
         xRes=x_res,
         yRes=y_res,
@@ -178,6 +176,7 @@ def mask_snow(
     altitude_min: int,
     altitude_max: int,
     cutline: str,
+    srs: str
 ):
     """Create snow mask for RGB and PAN using RGE alti 5 m"""
 
@@ -247,7 +246,7 @@ def mask_snow(
         str(rgb_mask_path),
         xRes=pan_x_res,
         yRes=pan_y_res,
-        dstSRS=SRS,
+        dstSRS=srs,
         targetAlignedPixels=True,
         outputBounds=pan_extent,
         cutlineDSName=str(cutline),
@@ -262,7 +261,7 @@ def mask_snow(
         str(rgb_mask_path),
         xRes=rgb_x_res,
         yRes=rgb_y_res,
-        dstSRS=SRS,
+        dstSRS=srs,
         targetAlignedPixels=True,
         cutlineDSName=str(cutline),
         cropToCutline=True,
@@ -305,6 +304,7 @@ def denoise(
     src: gdal.Dataset,
     percentile_value: int,
     cutline: str,
+    srs: str,
     img_type: str = "PAN",
 ) -> tuple[np.ndarray]:
     """Denoising images using threshold computed from percentile and remove isolated pixels"""
@@ -369,7 +369,7 @@ def denoise(
         noise_path,
         xRes=x_res,
         yRes=y_res,
-        dstSRS=SRS,
+        dstSRS=srs,
         cutlineDSName=str(cutline),
         targetAlignedPixels=True,
         cropToCutline=True,
@@ -389,6 +389,7 @@ def denoise_and_calibrate(
     pan_percentile: int,
     rgb_percentile: int,
     cutline: str,
+    srs: str
 ) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with Numpy
@@ -415,7 +416,7 @@ def denoise_and_calibrate(
     # Compute and write each calibrated band one by one
     data = ds_rgb.ReadAsArray().astype(np.float32)
 
-    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, cutline, img_type="RGB")
+    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, cutline, srs, img_type="RGB")
     # Always close GDAL datasets !
     ds_rgb = None
     for bn, (gain, bias) in CALIB_RGB.items():
@@ -444,7 +445,7 @@ def denoise_and_calibrate(
     data = ds_pan.ReadAsArray().astype(np.float32)
 
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
-    data, nodata_mask = denoise(data, ds_pan, pan_percentile, cutline, img_type="PAN")
+    data, nodata_mask = denoise(data, ds_pan, pan_percentile, cutline, srs, img_type="PAN")
 
     # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
@@ -479,7 +480,7 @@ def denoise_and_calibrate(
 #     return pansharp_output
 
 
-def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
+def reproject(image: Path, out_dir: Path, cutline: Path, res: int, srs: str) -> Path:
     """Reprojection with forced target resolution and clip / crop to cutline"""
 
     out_file = out_dir / (image.stem + "_REPROJ.tif")
@@ -491,7 +492,7 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int) -> Path:
         outputType=gdal.GDT_UInt16,
         dstAlpha=is_pxs,
         dstNodata=None if is_pxs else NODATA,
-        dstSRS=SRS,
+        dstSRS=srs,
         xRes=res,
         yRes=res,
         targetAlignedPixels=True,
@@ -542,8 +543,9 @@ def merge(config: dict):
     for img_type in img_types:
         output_img = merge_dir / f"{merge_dir.name}_{img_type}.tif"
         imgs_to_merge = [str(p) for p in img_paths[img_type]]
+        merge_cmd = "gdal_merge" if os.name == "nt" else "gdal_merge.py"
         img_command = [
-            "gdal_merge.py",
+            merge_cmd,
             "-o",
             str(output_img),
             "-a_nodata",
@@ -559,7 +561,7 @@ def merge(config: dict):
             masks_to_merge = [str(p) for p in mask_paths[img_type]]
             output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
             mask_command = [
-                "gdal_merge.py",
+                merge_cmd,
                 "-o",
                 str(output_mask),
                 "-n",
@@ -594,6 +596,7 @@ def read_config(config_file: str):
         "products",
         "pan_percentile",
         "rgb_percentile",
+        "epsg"
     ]
     for key in mandatory_keys:
         if key not in config:
@@ -698,6 +701,7 @@ def main(config_file: str, delete_tmp: bool = False):
                 config["altitude_min"],
                 config["altitude_max"],
                 config["region_of_interest"],
+                config["epsg"],
             )
 
         rgb, pan = denoise_and_calibrate(
@@ -707,11 +711,12 @@ def main(config_file: str, delete_tmp: bool = False):
             config["pan_percentile"],
             config["rgb_percentile"],
             config["region_of_interest"],
+            config["epsg"],
         )
 
         # Reproject and write to absolute path in "out_dir"
-        reproject(rgb, out_dir, config["region_of_interest"], 40)
-        reproject(pan, out_dir, config["region_of_interest"], 10)
+        reproject(rgb, out_dir, config["region_of_interest"], 40, config["epsg"])
+        reproject(pan, out_dir, config["region_of_interest"], 10, config["epsg"])
 
     # Clean files
     if delete_tmp:
