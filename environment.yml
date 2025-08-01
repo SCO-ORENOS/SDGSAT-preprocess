@@ -1,4 +1,4 @@
-name: orenos
+name: sdgsat-preprocess
 channels:
   - conda-forge
 dependencies:
