@@ -1,48 +1,22 @@
 ### Configuration for preprocessing.py
 
-# Where processed data will be saved 
-project_dir: "C:/Users/Tom/Documents/LaTelescop/AO_Life/PROCESSED_IMAGES/PN_Guadeloupe"
+# Where processed data will be saved
+project_dir:
 
 # Path to vector layer of the study area
-region_of_interest: "C:/Users/Tom/Nextcloud/LaTeleScop/PROJETS/202505_PNR_LIFE/DONNEES/AOA_Pnx/AOA_Buffer40km/AOA_PNG_32620_buff40km.shp"
+region_of_interest:
 
 # Directory with extracted SDSGAT zip files (expect tree like images_dir/product/rgb.tif)
-images_dir: "C:/Users/Tom/Documents/LaTelescop/AO_Life/IMAGES"
+images_dir:
+
+# List of products to process (filter unusable images, or sometimes only A or B is within ROI)
+products:
 
 # EPSG  of processed images 
 # FRANCE METROP EPSG:2154
 # GUADELOUPE EPSG:32620
 # LA REUNION EPSG:2975
-epsg: "EPSG:32620"
-
-# List of products to process (filter unusable images, or sometimes only A or B is within ROI)
-products:
-############# PNCev #############
-#   - KX10_GIU_20220121_E4.56_N44.51_202200113977_L4A_A
-#   - KX10_GIU_20220121_E4.56_N44.51_202200113977_L4A_B
-#   - KX10_GIU_20220126_E2.72_N44.67_202200114344_L4A_A
-#   - KX10_GIU_20220126_E2.72_N44.67_202200114344_L4A_B
-#   - KX10_GIU_20241225_E3.31_N44.14_202400139020_L4A_A
-#   - KX10_GIU_20241225_E3.31_N44.14_202400139020_L4A_B
-############# PNCal #############
-#   - KX10_GIU_20220121_E5.17_N42.57_202200113978_L4A_A
-#   - KX10_GIU_20220121_E5.17_N42.57_202200113978_L4A_B
-#   - KX10_GIU_20240306_E4.75_N43.55_202400027264_L4A_A
-#   - KX10_GIU_20240306_E4.75_N43.55_202400027264_L4A_B
-#   - KX10_GIU_20240910_E6.75_N42.45_202400093850_L4A_A
-#   - KX10_GIU_20241128_E4.41_N42.95_202400126646_L4A_B
-############# PNFor #############
-#   - KX10_GIU_20231022_E4.17_N47.21_202300418768_L4A_A
-#   - KX10_GIU_20231022_E4.17_N47.21_202300418768_L4A_B
-#   - KX10_GIU_20241225_E2.43_N46.82_202400139022_L4A_B
-#   - KX10_GIU_20241226_E6.08_N48.94_202400139576_L4A_A
-#   - KX10_GIU_20241226_E7.03_N46.26_202400139573_L4A_A
-############# PNGua #############
-   - KX10_GIU_20231204_W61.27_N16.16_202300436807_L4A_A
-   - KX10_GIU_20231204_W61.27_N16.16_202300436807_L4A_B
-############# PNRUN #############
-#   - KX10_GIU_20230719_E54.84_S20.39_202300374790_L4A_B
-#   - KX10_GIU_20230719_E55.35_S22.74_202300374791_L4A_B
+epsg:
 
 # Denoise parameter
 # Percentile is used to set the noise threshold for each band. For a chosen percentile X, noise thresold is set as t = median(band < X) 
@@ -51,16 +25,10 @@ pan_percentile: 80
 rgb_percentile: 10
 
 # List of products where to mask snow, comment below keys if not needed
-#snow_products:
-#  - KX10_GIU_20230925_E5.76_N44.72_202300403048_L4A_B
-#  - KX10_GIU_20230405_E7.09_N46.15_202300274736_L4A_A
-#  - KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A_A
-#  - KX10_GIU_20241215_E6.70_N44.56_202400134332_L4A_B
-#  - KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_A
-#  - KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B
+snow_products:
 
 # Path to 5m resolution RGE alti 
-#rge_alti: 
+rge_alti:
 
 # Mask snow parameters
 # Altitude min where to not mask pixel
@@ -69,7 +37,4 @@ altitude_min: 700
 altitude_max: 2500
 
 # Merging parameter (true or false)
-merge: true
-
-
-
+merge: false
