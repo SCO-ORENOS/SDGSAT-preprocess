@@ -253,6 +253,8 @@ def mask_snow(
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
+        cutlineDSName="roi_buffer.gpkg",
+        cropToCutline=True,
         creationOptions=["COMPRESS=LZW"],
         multithread=True,
     )
@@ -265,6 +267,8 @@ def mask_snow(
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
+        cutlineDSName="roi_buffer.gpkg",
+        cropToCutline=True,
         creationOptions=["COMPRESS=LZW"],
         multithread=True,
     )
