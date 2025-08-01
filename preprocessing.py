@@ -45,6 +45,8 @@ CALIB_PAN = {
     2: (0.0000643698, 0.0000183897),  # PH
 }  # Last update: 2025-02-25
 
+ROI_CROP_DIST = 10000
+
 # Settings to warp final images
 NODATA = 0
 RESAMPLING_ALG = "near"
@@ -84,7 +86,14 @@ def compute_raster_extent(raster_src: gdal.Dataset):
     return (min_x, min_y, max_x, max_y)
 
 
-def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
+def reproj_with_buffer(vector: Path, epsg: int, buffer: int):
+    sql = f'-sql "SELECT st_buffer(geom, {buffer}) as geom from {vector.stem}"'
+    command = f'ogr2ogr -t_srs "EPSG:{epsg}" {sql} -nln roi_buffer roi_buffer.gpkg {vector}'
+    subprocess.run(command, shell=True, check=True)
+    return "roi_buffer.gpkg"
+
+
+def get_projwin_intersection(vector: Path, raster: Path) -> tuple[list[float], str]:
     """Compute projwin from intersection of vector extent and raster extent"""
 
     # Open raster and get GeoTransform
@@ -94,27 +103,23 @@ def get_projwin_intersection(vector: Path, raster: Path) -> list[float]:
 
     # Reproject ROI layer to image SRS in order to get correct BBOX
     epsg = spatial_ref.GetAttrValue("AUTHORITY", 1)
-    # Use ogr2ogr because it's a lot simpler than using OGR python API
-    command = f'ogr2ogr -t_srs "EPSG:{epsg}" roi_{epsg}.gpkg {vector}'
-    subprocess.run(command, shell=True, check=True)
+    roi = reproj_with_buffer(vector, epsg, ROI_CROP_DIST)
 
     # Open vector and get extent
-    vector_ds = ogr.Open(f"roi_{epsg}.gpkg")
+    vector_ds = ogr.Open(roi)
     vector_layer = vector_ds.GetLayer()
     vector_extent = vector_layer.GetExtent()  # (minX, maxX, minY, maxY)
     vector_ds = None
 
     # Compute raster extent
-    raster_min_x, raster_min_y, raster_max_x, raster_max_y = compute_raster_extent(
-        raster_ds
-    )
+    minx, miny, maxx, maxy = compute_raster_extent(raster_ds)
     raster_ds = None
 
     # Compute intersection (ensure correct min/max order)
-    ulx = max(raster_min_x, vector_extent[0])  # Upper Left X
-    uly = min(raster_max_y, vector_extent[3])  # Upper Left Y
-    lrx = min(raster_max_x, vector_extent[1])  # Lower Right X
-    lry = max(raster_min_y, vector_extent[2])  # Lower Right Y
+    ulx = max(minx, vector_extent[0])  # Upper Left X
+    uly = min(maxy, vector_extent[3])  # Upper Left Y
+    lrx = min(maxx, vector_extent[1])  # Lower Right X
+    lry = max(miny, vector_extent[2])  # Lower Right Y
 
     # Ensure valid intersection
     if ulx >= lrx or lry >= uly:
@@ -175,8 +180,7 @@ def mask_snow(
     rge_alti_path: str,
     altitude_min: int,
     altitude_max: int,
-    cutline: str,
-    srs: str
+    srs: str,
 ):
     """Create snow mask for RGB and PAN using RGE alti 5 m"""
 
@@ -233,7 +237,6 @@ def mask_snow(
     # Warp snow mask for pan image
     pan_mask_path = str(rgb_mask_path).replace("RGB", "PAN")
     pan_src = gdal.Open(str(pan_path), gdal.GA_ReadOnly)
-    pan_extent = compute_raster_extent(pan_src)
     pan_gt = pan_src.GetGeoTransform()
     pan_x_res, pan_y_res = pan_gt[1], -pan_gt[5]
 
@@ -248,9 +251,6 @@ def mask_snow(
         yRes=pan_y_res,
         dstSRS=srs,
         targetAlignedPixels=True,
-        outputBounds=pan_extent,
-        cutlineDSName=str(cutline),
-        cropToCutline=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
         creationOptions=["COMPRESS=LZW"],
@@ -263,8 +263,6 @@ def mask_snow(
         yRes=rgb_y_res,
         dstSRS=srs,
         targetAlignedPixels=True,
-        cutlineDSName=str(cutline),
-        cropToCutline=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
         creationOptions=["COMPRESS=LZW"],
@@ -303,7 +301,6 @@ def denoise(
     img: np.ndarray,
     src: gdal.Dataset,
     percentile_value: int,
-    cutline: str,
     srs: str,
     img_type: str = "PAN",
 ) -> tuple[np.ndarray]:
@@ -370,9 +367,7 @@ def denoise(
         xRes=x_res,
         yRes=y_res,
         dstSRS=srs,
-        cutlineDSName=str(cutline),
         targetAlignedPixels=True,
-        cropToCutline=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
         creationOptions=["COMPRESS=LZW"],
@@ -388,8 +383,7 @@ def denoise_and_calibrate(
     image_label: str,
     pan_percentile: int,
     rgb_percentile: int,
-    cutline: str,
-    srs: str
+    srs: str,
 ) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with Numpy
@@ -416,7 +410,7 @@ def denoise_and_calibrate(
     # Compute and write each calibrated band one by one
     data = ds_rgb.ReadAsArray().astype(np.float32)
 
-    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, cutline, srs, img_type="RGB")
+    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, srs, img_type="RGB")
     # Always close GDAL datasets !
     ds_rgb = None
     for bn, (gain, bias) in CALIB_RGB.items():
@@ -445,7 +439,7 @@ def denoise_and_calibrate(
     data = ds_pan.ReadAsArray().astype(np.float32)
 
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
-    data, nodata_mask = denoise(data, ds_pan, pan_percentile, cutline, srs, img_type="PAN")
+    data, nodata_mask = denoise(data, ds_pan, pan_percentile, srs, img_type="PAN")
 
     # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
@@ -480,8 +474,8 @@ def denoise_and_calibrate(
 #     return pansharp_output
 
 
-def reproject(image: Path, out_dir: Path, cutline: Path, res: int, srs: str) -> Path:
-    """Reprojection with forced target resolution and clip / crop to cutline"""
+def reproject(image: Path, out_dir: Path, res: int, srs: str) -> Path:
+    """Reprojection with forced target resolution and cutline using buffered ROI"""
 
     out_file = out_dir / (image.stem + "_REPROJ.tif")
     is_pxs = image.stem.endswith("_PXS")
@@ -497,7 +491,7 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int, srs: str) -> 
         yRes=res,
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
-        cutlineDSName=str(cutline),
+        cutlineDSName="roi_buffer.gpkg",
         cropToCutline=True,
         multithread=True,
         creationOptions=COMPRESS,
@@ -511,7 +505,7 @@ def reproject(image: Path, out_dir: Path, cutline: Path, res: int, srs: str) -> 
 
 def merge(config: dict):
     """Merge reprojected images and snow masks"""
-    print("Merging reprojected images...")
+    # print("Merging reprojected images...")
 
     merge_dir = config["project_dir"] / "_".join(config["products"][0].split("_")[:3])
     merge_dir.mkdir(exist_ok=True, parents=True)
@@ -596,7 +590,7 @@ def read_config(config_file: str):
         "products",
         "pan_percentile",
         "rgb_percentile",
-        "epsg"
+        "epsg",
     ]
     for key in mandatory_keys:
         if key not in config:
@@ -700,7 +694,6 @@ def main(config_file: str, delete_tmp: bool = False):
                 config["rge_alti"],
                 config["altitude_min"],
                 config["altitude_max"],
-                config["region_of_interest"],
                 config["epsg"],
             )
 
@@ -710,13 +703,12 @@ def main(config_file: str, delete_tmp: bool = False):
             label,
             config["pan_percentile"],
             config["rgb_percentile"],
-            config["region_of_interest"],
             config["epsg"],
         )
 
         # Reproject and write to absolute path in "out_dir"
-        reproject(rgb, out_dir, config["region_of_interest"], 40, config["epsg"])
-        reproject(pan, out_dir, config["region_of_interest"], 10, config["epsg"])
+        reproject(rgb, out_dir, 40, config["epsg"])
+        reproject(pan, out_dir, 10, config["epsg"])
 
     # Clean files
     if delete_tmp:
