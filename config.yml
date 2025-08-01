@@ -12,11 +12,11 @@ images_dir:
 # List of products to process (filter unusable images, or sometimes only A or B is within ROI)
 products:
 
-# EPSG  of processed images 
+# EPSG of processed images 
 # FRANCE METROP EPSG:2154
 # GUADELOUPE EPSG:32620
 # LA REUNION EPSG:2975
-epsg:
+epsg: 2154
 
 # Denoise parameter
 # Percentile is used to set the noise threshold for each band. For a chosen percentile X, noise thresold is set as t = median(band < X) 
