@@ -88,7 +88,9 @@ def compute_raster_extent(raster_src: gdal.Dataset):
 
 def reproj_with_buffer(vector: Path, epsg: int, buffer: int):
     sql = f'-sql "SELECT st_buffer(geom, {buffer}) as geom from {vector.stem}"'
-    command = f'ogr2ogr -t_srs "EPSG:{epsg}" {sql} -nln roi_buffer roi_buffer.gpkg {vector}'
+    command = (
+        f'ogr2ogr -t_srs "EPSG:{epsg}" {sql} -nln roi_buffer roi_buffer.gpkg {vector}'
+    )
     subprocess.run(command, shell=True, check=True)
     return "roi_buffer.gpkg"
 
@@ -458,26 +460,6 @@ def denoise_and_calibrate(
     return out_rgb, out_pan
 
 
-# def pansharpen(rgb: Path, pan: Path, image_label: str) -> Path:
-#     """Performs pansharpening using GDAL script (currently unavailable in GDAL python API)"""
-
-#     pansharp_output = Path(f"{image_label}_PXS.tif")
-#     gdal_pansharpen(
-#         pan_name=str(pan),
-#         spectral_names=[str(rgb)],
-#         dst_filename=pansharp_output,
-#         resampling="bilinear",
-#         spat_adjust="intersection",
-#         num_threads="ALL_CPUS",
-#         nodata_value=NODATA,
-#         creation_options=COMPRESS + ["PHOTOMETRIC=RGB"],
-#         progress_callback=None,
-#     )
-#     compute_stats(pansharp_output)
-
-#     return pansharp_output
-
-
 def reproject(image: Path, out_dir: Path, res: int, srs: str) -> Path:
     """Reprojection with forced target resolution and cutline using buffered ROI"""
 
@@ -507,78 +489,81 @@ def reproject(image: Path, out_dir: Path, res: int, srs: str) -> Path:
     return out_file
 
 
-def merge(config: dict):
-    """Merge reprojected images and snow masks"""
-    # print("Merging reprojected images...")
+def merge(config, products_to_merge: dict):
+    """Merge reprojected images"""
 
-    merge_dir = config["project_dir"] / "_".join(config["products"][0].split("_")[:3])
-    merge_dir.mkdir(exist_ok=True, parents=True)
+    for date in products_to_merge:
+        products = products_to_merge[date]
+        merge_dir = config["project_dir"] / "_".join(products[0].split("_")[:3])
+        merge_dir.mkdir(exist_ok=True, parents=True)
 
-    tmp_dir = merge_dir / "tmp"
-    tmp_dir.mkdir(exist_ok=True, parents=True)
+        tmp_dir = merge_dir / "tmp"
+        tmp_dir.mkdir(exist_ok=True, parents=True)
 
-    img_types = ["RGB", "PAN"]
+        img_types = ["RGB", "PAN"]
 
-    img_paths = {img_type: [] for img_type in img_types}
-    mask_paths = {img_type: [] for img_type in img_types}
+        img_paths = {img_type: [] for img_type in img_types}
+        mask_paths = {img_type: [] for img_type in img_types}
 
-    # Retrieve image and mask paths
-    for label in config["products"]:
-        out_dir = config["project_dir"] / label
-        out_tmp_dir = config["project_dir"] / label / "tmp"
-        img_product_paths = list(out_dir.glob("*.tif"))
-        mask_product_paths = list(out_tmp_dir.glob("*SNOW_MASK.tif"))
-        for img_type in img_types:
-            img_paths[img_type].append(
-                [path for path in img_product_paths if img_type in path.name][0]
-            )
-            if img_type in img_types and len(mask_product_paths) > 0:
-                mask_paths[img_type].append(
-                    [path for path in mask_product_paths if img_type in path.name][0]
+        # Retrieve image and mask paths
+        for label in products:
+            out_dir = config["project_dir"] / label
+            out_tmp_dir = config["project_dir"] / label / "tmp"
+            img_product_paths = list(out_dir.glob("*.tif"))
+            mask_product_paths = list(out_tmp_dir.glob("*SNOW_MASK.tif"))
+            for img_type in img_types:
+                img_paths[img_type].append(
+                    [path for path in img_product_paths if img_type in path.name][0]
                 )
+                if img_type in img_types and len(mask_product_paths) > 0:
+                    mask_paths[img_type].append(
+                        [path for path in mask_product_paths if img_type in path.name][
+                            0
+                        ]
+                    )
 
-    # Merge each image type
-    for img_type in img_types:
-        output_img = merge_dir / f"{merge_dir.name}_{img_type}.tif"
-        imgs_to_merge = [str(p) for p in img_paths[img_type]]
-        merge_cmd = "gdal_merge" if os.name == "nt" else "gdal_merge.py"
-        img_command = [
-            merge_cmd,
-            "-o",
-            str(output_img),
-            "-a_nodata",
-            "0",
-            "-co",
-            "COMPRESS=LZW",
-            "-co",
-            "PREDICTOR=2",
-        ]
-
-        # Merge snow masks
-        if len(mask_paths[img_type]) != 0:
-            masks_to_merge = [str(p) for p in mask_paths[img_type]]
-            output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
-            mask_command = [
+        # Merge each image type
+        for img_type in img_types:
+            output_img = merge_dir / f"{merge_dir.name}_{img_type}.tif"
+            imgs_to_merge = [str(p) for p in img_paths[img_type]]
+            merge_cmd = "gdal_merge" if os.name == "nt" else "gdal_merge.py"
+            img_command = [
                 merge_cmd,
                 "-o",
-                str(output_mask),
-                "-n",
-                "0",  # Treat 0 as NoData
+                str(output_img),
+                "-a_nodata",
+                "0",
                 "-co",
                 "COMPRESS=LZW",
                 "-co",
                 "PREDICTOR=2",
             ]
+
+            # Merge snow masks
+            if len(mask_paths[img_type]) != 0:
+                masks_to_merge = [str(p) for p in mask_paths[img_type]]
+                output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
+                mask_command = [
+                    merge_cmd,
+                    "-o",
+                    str(output_mask),
+                    "-n",
+                    "0",  # Treat 0 as NoData
+                    "-co",
+                    "COMPRESS=LZW",
+                    "-co",
+                    "PREDICTOR=2",
+                ]
+                subprocess.run(
+                    mask_command + masks_to_merge,
+                    check=True,
+                )
+
+            # Merge images
             subprocess.run(
-                mask_command + masks_to_merge,
+                img_command + imgs_to_merge,
                 check=True,
             )
-
-        # Merge images
-        subprocess.run(
-            img_command + imgs_to_merge,
-            check=True,
-        )
 
 
 def read_config(config_file: str):
@@ -667,6 +652,18 @@ def main(config_file: str, delete_tmp: bool = False):
 
     config = read_config(config_file)
 
+    # Get product to merge by regrouping by date
+    product_dates = {}
+    for product in config["products"]:
+        date = product.split("_")[2]
+        if date not in product_dates:
+            product_dates[date] = []
+        product_dates[date].append(product)
+
+    products_to_merge = {
+        date: items for date, items in product_dates.items() if len(items) > 1
+    }
+
     # Skip already processed product
     products = []
     config["project_dir"].mkdir(parents=True, exist_ok=True)
@@ -719,8 +716,9 @@ def main(config_file: str, delete_tmp: bool = False):
         shutil.rmtree(tmp_dir)
 
     # Merging image and mask if necessary
-    if config["merge"]:
-        merge(config)
+    if len(products_to_merge) > 0:
+        print("Merging products...")
+        merge(config, products_to_merge)
 
 
 if __name__ == "__main__":
