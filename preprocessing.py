@@ -370,9 +370,8 @@ def denoise(
     ds_noise = None
 
     # Crop mask to zone
-    cropped_noise_path = f"{img_type}_NOISE_MASK_CROPPED.tif"
     gdal.Warp(
-        cropped_noise_path,
+        noise_path,
         noise_path,
         xRes=x_res,
         yRes=y_res,
@@ -380,10 +379,12 @@ def denoise(
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
+        cutlineDSName="roi_buffer.gpkg",
+        cropToCutline=True,
         creationOptions=["COMPRESS=LZW"],
         multithread=True,
     )
-    os.replace(cropped_noise_path, noise_path)
+
     return img, nodata_mask, thresholds
 
 
