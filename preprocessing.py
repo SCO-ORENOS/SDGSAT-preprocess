@@ -515,23 +515,34 @@ def merge(config, products_to_merge: dict):
         img_types = ["RGB", "PAN"]
 
         img_paths = {img_type: [] for img_type in img_types}
-        mask_paths = {img_type: [] for img_type in img_types}
+        snow_mask_paths = {img_type: [] for img_type in img_types}
+        noise_mask_paths = {img_type: [] for img_type in img_types}
 
         # Retrieve image and mask paths
         for label in products:
             out_dir = config["project_dir"] / label
             out_tmp_dir = config["project_dir"] / label / "tmp"
             img_product_paths = list(out_dir.glob("*.tif"))
-            mask_product_paths = list(out_tmp_dir.glob("*SNOW_MASK.tif"))
+            snow_mask_product_paths = list(out_tmp_dir.glob("*SNOW_MASK.tif"))
+            noise_mask_product_paths = list(out_tmp_dir.glob("*NOISE_MASK.tif"))
             for img_type in img_types:
                 img_paths[img_type].append(
                     [path for path in img_product_paths if img_type in path.name][0]
                 )
-                if img_type in img_types and len(mask_product_paths) > 0:
-                    mask_paths[img_type].append(
-                        [path for path in mask_product_paths if img_type in path.name][
-                            0
-                        ]
+                noise_mask_paths[img_type].append(
+                    [
+                        path
+                        for path in noise_mask_product_paths
+                        if img_type in path.name
+                    ][0]
+                )
+                if img_type in img_types and len(snow_mask_product_paths) > 0:
+                    snow_mask_paths[img_type].append(
+                        [
+                            path
+                            for path in snow_mask_product_paths
+                            if img_type in path.name
+                        ][0]
                     )
 
         # Merge each image type
@@ -551,14 +562,33 @@ def merge(config, products_to_merge: dict):
                 "PREDICTOR=2",
             ]
 
+            # Merge noise masks
+            noise_masks_to_merge = [str(p) for p in noise_mask_paths[img_type]]
+            noise_output_mask = tmp_dir / f"{img_type}_NOISE_MASK.tif"
+            snow_mask_command = [
+                merge_cmd,
+                "-o",
+                str(noise_output_mask),
+                "-n",
+                "0",  # Treat 0 as NoData
+                "-co",
+                "COMPRESS=LZW",
+                "-co",
+                "PREDICTOR=2",
+            ]
+            subprocess.run(
+                snow_mask_command + noise_masks_to_merge,
+                check=True,
+            )
+
             # Merge snow masks
-            if len(mask_paths[img_type]) != 0:
-                masks_to_merge = [str(p) for p in mask_paths[img_type]]
-                output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
-                mask_command = [
+            if len(snow_mask_paths[img_type]) != 0:
+                snow_masks_to_merge = [str(p) for p in snow_mask_paths[img_type]]
+                snow_output_mask = tmp_dir / f"{img_type}_SNOW_MASK.tif"
+                snow_mask_command = [
                     merge_cmd,
                     "-o",
-                    str(output_mask),
+                    str(snow_output_mask),
                     "-n",
                     "0",  # Treat 0 as NoData
                     "-co",
@@ -567,7 +597,7 @@ def merge(config, products_to_merge: dict):
                     "PREDICTOR=2",
                 ]
                 subprocess.run(
-                    mask_command + masks_to_merge,
+                    snow_mask_command + snow_masks_to_merge,
                     check=True,
                 )
 
