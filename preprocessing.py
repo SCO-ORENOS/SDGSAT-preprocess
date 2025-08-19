@@ -11,6 +11,7 @@
 ############################################################################
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -308,6 +309,7 @@ def denoise(
     src: gdal.Dataset,
     percentile_value: int,
     srs: str,
+    mask_noise: bool = False,
     img_type: str = "PAN",
 ) -> tuple[np.ndarray]:
     """Denoising images using threshold computed from percentile and remove isolated pixels"""
@@ -350,8 +352,10 @@ def denoise(
         valid_pixels = np.where((img[i] > thresholds[i]) & ~nodata_mask, 1, 0)
         valid_pixels = remove_isolated_pixels(valid_pixels)
 
-        # Set pixel value to NO_SIGNAL outside of valid pixels mask
-        img[i] = np.where(valid_pixels, img[i], NO_SIGNAL)
+        if mask_noise:
+            # Apply denoising to image
+            # Set pixel value to NO_SIGNAL outside of valid pixels mask
+            img[i] = np.where(valid_pixels, img[i], NO_SIGNAL)
 
         # fill noise mask
         noise_mask[i] = np.where(valid_pixels, 0, 1)
@@ -380,7 +384,7 @@ def denoise(
         multithread=True,
     )
     os.replace(cropped_noise_path, noise_path)
-    return img, nodata_mask
+    return img, nodata_mask, thresholds
 
 
 def denoise_and_calibrate(
@@ -390,12 +394,14 @@ def denoise_and_calibrate(
     pan_percentile: int,
     rgb_percentile: int,
     srs: str,
+    mask_noise: bool,
 ) -> tuple[Path]:
     """
     Calibration of the RGB and PAN images with Numpy
     Using the following formula : L = DN * Gain + Bias
     Force a value of 1 for black (image background) and 0 for nodata
     Multiply by 10^5 to transform radiance from W/m2/sr/μm to nW/cm/sr/μm
+    Mask noise in original image or only save binary mask depending on mask_noise option.
     """
 
     dtype = gdal.GDT_Float32
@@ -416,7 +422,10 @@ def denoise_and_calibrate(
     # Compute and write each calibrated band one by one
     data = ds_rgb.ReadAsArray().astype(np.float32)
 
-    data, nodata_mask = denoise(data, ds_rgb, rgb_percentile, srs, img_type="RGB")
+    data, nodata_mask, rgb_thresholds = denoise(
+        data, ds_rgb, rgb_percentile, srs, mask_noise=mask_noise, img_type="RGB"
+    )
+
     # Always close GDAL datasets !
     ds_rgb = None
     for bn, (gain, bias) in CALIB_RGB.items():
@@ -445,7 +454,10 @@ def denoise_and_calibrate(
     data = ds_pan.ReadAsArray().astype(np.float32)
 
     data = np.delete(data, 2, axis=0)  # drop "HDR" band
-    data, nodata_mask = denoise(data, ds_pan, pan_percentile, srs, img_type="PAN")
+
+    data, nodata_mask, pan_thresholds = denoise(
+        data, ds_pan, pan_percentile, srs, mask_noise=mask_noise, img_type="PAN"
+    )
 
     # For PAN compute mean of calibrated PL and PH bands
     for bn, (gain, bias) in CALIB_PAN.items():
@@ -457,7 +469,7 @@ def denoise_and_calibrate(
 
     out_ds_pan, ds_pan = None, None
 
-    return out_rgb, out_pan
+    return out_rgb, out_pan, rgb_thresholds, pan_thresholds
 
 
 def reproject(image: Path, out_dir: Path, res: int, srs: str) -> Path:
@@ -566,8 +578,8 @@ def merge(config, products_to_merge: dict):
             )
 
 
-def read_config(config_file: str):
-    """Load configuration and raises errors if needed"""
+def read_config(config_file: str, mask_noise: bool, delete_tmp: bool):
+    """Load configuration and raises errors if needed. Save configuration file in result dir."""
 
     with open(config_file, "r") as f:
         config = yaml.safe_load(f)
@@ -606,6 +618,18 @@ def read_config(config_file: str):
     else:
         config["snow_products"] = []
 
+    # Create output dir
+    config["project_dir"] = Path(config["project_dir"])
+    config["project_dir"].mkdir(parents=True, exist_ok=True)
+
+    # Save config with all parameters
+    saved_config = config.copy()
+    saved_config["mask_noise"] = mask_noise
+    saved_config["delete_tmp"] = delete_tmp
+    saved_config["project_dir"] = str(config["project_dir"])  # yml can't store Path
+    with open(config["project_dir"] / "config.yml", "w") as f:
+        yaml.safe_dump(saved_config, f)
+
     # Check paths
     config["images_dir"] = Path(config["images_dir"])
     if not config["images_dir"].exists():
@@ -622,10 +646,6 @@ def read_config(config_file: str):
         config["rge_alti"] = Path(config["rge_alti"])
     if "rge_alti" in config.keys() and not config["rge_alti"].exists():
         raise FileNotFoundError(str(config["rge_alti"]))
-
-    # Create output dir
-    config["project_dir"] = Path(config["project_dir"])
-    config["project_dir"].mkdir(parents=True, exist_ok=True)
 
     return config
 
@@ -647,10 +667,10 @@ def get_images_path(images_dir: Path, label: str) -> tuple[Path]:
     return rgb, pan
 
 
-def main(config_file: str, delete_tmp: bool = False):
+def main(config_file: str, mask_noise: bool = False, delete_tmp: bool = False):
     """Main process: crop -> denoise -> calib -> reproj"""
 
-    config = read_config(config_file)
+    config = read_config(config_file, mask_noise, delete_tmp)
 
     # Get product to merge by regrouping by date
     product_dates = {}
@@ -698,14 +718,25 @@ def main(config_file: str, delete_tmp: bool = False):
                 config["epsg"],
             )
 
-        rgb, pan = denoise_and_calibrate(
+        rgb, pan, rgb_thresholds, pan_thresholds = denoise_and_calibrate(
             rgb,
             pan,
             label,
             config["pan_percentile"],
             config["rgb_percentile"],
             config["epsg"],
+            mask_noise,
         )
+
+        # Save rgb and pan noise thresholds
+        thresholds = {}
+        thresholds["R"] = str(rgb_thresholds[0])
+        thresholds["G"] = str(rgb_thresholds[1])
+        thresholds["B"] = str(rgb_thresholds[2])
+        thresholds["PL"] = str(pan_thresholds[0])
+        thresholds["PH"] = str(pan_thresholds[1])
+        with open(tmp_dir / "noise_thresholds.json", "w", encoding="utf-8") as f:
+            json.dump(thresholds, f, ensure_ascii=False, indent=4)
 
         # Reproject and write to absolute path in "out_dir"
         reproject(rgb, out_dir, 40, config["epsg"])
@@ -728,6 +759,12 @@ if __name__ == "__main__":
         "-c",
         default=DEFAULT_CONFIG,
         help="Path for configuration (default to config.yml next to this script))",
+    )
+    parser.add_argument(
+        "--mask-noise",
+        "-mn",
+        action="store_true",
+        help="Mask noise in final images",
     )
     parser.add_argument(
         "--delete-tmp",

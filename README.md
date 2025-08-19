@@ -13,7 +13,7 @@ conda env create -f environment.yml
 conda activate orenos
 
 # Modifier config.yml avant de lancer le script
-python preprocessing.py
+python preprocessing.py -mn
 ```
 
 ## Étapes
@@ -42,6 +42,8 @@ Remarque : À ce stade du traitement, les pixels enneigés ne sont pas supprimé
 
 - Calcul et application d'un seuil par bande pour les images PAN et RGB selon les paramètres `pan_percentile` et `rgb_percentile` du fichier [config](config.yml).
 - Suppression des pixels isolés.
+
+Remarque : les pixels identifiés comme bruit ne sont supprimés de l’image finale que si l’option --mask-noise est activée. Dans tous les cas, les masques de bruit sont générés et fournis à l’utilisateur afin de permettre une utilisation ultérieure. Les seuils utilisés pour chaque bande sont également disponibles dans le fichier `noise_threshold.json` présent dans le dossier `tmp` de chaque image.
 
 ### Calibration radiométrique
 
@@ -76,7 +78,7 @@ Reprojection dans le système légal RGF93 Lambert 93 (EPSG:2154)
 
 ### Fusion
 L'algorithme permet également de fusionner les images prétraitées ainsi que les masques de neige, à l'intérieur des limites définies par la clé `region_of_interest` du fichier [config](config.yml).
-Pour effectuer cette fusion, il suffit de renseigner **uniquement** les images concernées dans la clé `products` (toutes celles listées seront fusionnées), et de définir la clé `merge` sur `true`.
+Les images sont fusionnées uniquement lorsqu’elles partagent la même date d’acquisition.
 
 ### Dossier résultat
 Le dossier résultat présente l'arborescence suivante:
