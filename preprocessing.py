@@ -88,10 +88,15 @@ def compute_raster_extent(raster_src: gdal.Dataset):
 
 
 def reproj_with_buffer(vector: Path, epsg: int, buffer: int):
-    sql = f'-sql "SELECT st_buffer(geom, {buffer}) as geom from {vector.stem}"'
+    sql = f'-dialect SQLite -sql "SELECT Buffer(geometry, {buffer}) AS geom FROM {vector.stem}"'
     command = (
-        f'ogr2ogr -t_srs "EPSG:{epsg}" {sql} -nln roi_buffer roi_buffer.gpkg {vector}'
+        f"ogr2ogr -f GPKG roi_buffer.gpkg "
+        f'{vector} {sql} -t_srs "EPSG:{epsg}" -nln roi_buffer'
     )
+    # sql = f'-sql "SELECT st_buffer(geom, {buffer}) as geom from {vector.stem}"'
+    # command = (
+    #     f'ogr2ogr -t_srs "EPSG:{epsg}" {sql} -nln roi_buffer roi_buffer.gpkg {vector}'
+    # )
     subprocess.run(command, shell=True, check=True)
     return "roi_buffer.gpkg"
 
@@ -252,7 +257,7 @@ def mask_snow(
         str(rgb_mask_path),
         xRes=pan_x_res,
         yRes=pan_y_res,
-        dstSRS=srs,
+        dstSRS=f"EPSG:{srs}",
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
@@ -266,7 +271,7 @@ def mask_snow(
         str(rgb_mask_path),
         xRes=rgb_x_res,
         yRes=rgb_y_res,
-        dstSRS=srs,
+        dstSRS=f"EPSG:{srs}",
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
@@ -375,7 +380,7 @@ def denoise(
         noise_path,
         xRes=x_res,
         yRes=y_res,
-        dstSRS=srs,
+        dstSRS=f"EPSG:{srs}",
         targetAlignedPixels=True,
         resampleAlg=RESAMPLING_ALG,
         outputType=gdal.GDT_Byte,
@@ -485,7 +490,7 @@ def reproject(image: Path, out_dir: Path, res: int, srs: str) -> Path:
         outputType=gdal.GDT_UInt16,
         dstAlpha=is_pxs,
         dstNodata=None if is_pxs else NODATA,
-        dstSRS=srs,
+        dstSRS=f"EPSG:{srs}",
         xRes=res,
         yRes=res,
         targetAlignedPixels=True,
@@ -703,18 +708,6 @@ def main(config_file: str, mask_noise: bool = False, delete_tmp: bool = False):
 
     config = read_config(config_file, mask_noise, delete_tmp)
 
-    # Get product to merge by regrouping by date
-    product_dates = {}
-    for product in config["products"]:
-        date = product.split("_")[2]
-        if date not in product_dates:
-            product_dates[date] = []
-        product_dates[date].append(product)
-
-    products_to_merge = {
-        date: items for date, items in product_dates.items() if len(items) > 1
-    }
-
     # Skip already processed product
     products = []
     config["project_dir"].mkdir(parents=True, exist_ok=True)
@@ -724,6 +717,19 @@ def main(config_file: str, mask_noise: bool = False, delete_tmp: bool = False):
             print(f"Product {product} has already been processed, skipping.")
         else:
             products.append(product)
+
+    # Get product to merge by regrouping by date
+    product_dates = {}
+    for product in products:
+        date = product.split("_")[2]
+        print(date)
+        if date not in product_dates:
+            product_dates[date] = []
+        product_dates[date].append(product)
+
+    products_to_merge = {
+        date: items for date, items in product_dates.items() if len(items) > 1
+    }
 
     for label in (pbar := tqdm(products, disable=False)):
         pbar.set_postfix_str(label)
@@ -773,14 +779,14 @@ def main(config_file: str, mask_noise: bool = False, delete_tmp: bool = False):
         reproject(rgb, out_dir, 40, config["epsg"])
         reproject(pan, out_dir, 10, config["epsg"])
 
-    # Clean files
-    if delete_tmp:
-        shutil.rmtree(tmp_dir)
-
     # Merging image and mask if necessary
     if len(products_to_merge) > 0:
         print("Merging products...")
         merge(config, products_to_merge)
+
+    # Clean files
+    if delete_tmp:
+        shutil.rmtree(tmp_dir)
 
 
 if __name__ == "__main__":
