@@ -375,6 +375,7 @@ def denoise(
     ds_noise = None
 
     # Crop mask to zone
+    srs = srs.replace("EPSG:", "")
     gdal.Warp(
         noise_path,
         noise_path,
@@ -483,6 +484,7 @@ def reproject(image: Path, out_dir: Path, res: int, srs: str) -> Path:
 
     out_file = out_dir / (image.stem + "_REPROJ.tif")
     is_pxs = image.stem.endswith("_PXS")
+    srs = srs.replace("EPSG:", "")
     gdal.Warp(
         str(out_file),
         str(image),
@@ -722,7 +724,6 @@ def main(config_file: str, mask_noise: bool = False, delete_tmp: bool = False):
     product_dates = {}
     for product in products:
         date = product.split("_")[2]
-        print(date)
         if date not in product_dates:
             product_dates[date] = []
         product_dates[date].append(product)
