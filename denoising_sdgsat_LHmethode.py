@@ -182,25 +182,6 @@ def plot_hdr_histogram(hdr_original, hdr_clean, bins=256):
     plt.grid(True, alpha=0.3)
     plt.show()
 
-def plot_hdr_cdf(hdr_original, hdr_clean):
-    """Courbes cumulées des deux images HDR"""
-    orig_vals = np.sort(hdr_original[hdr_original > 0])
-    clean_vals = np.sort(hdr_clean[hdr_clean > 0])
-
-    cdf_orig = np.arange(len(orig_vals)) / len(orig_vals)
-    cdf_clean = np.arange(len(clean_vals)) / len(clean_vals)
-
-    plt.figure(figsize=(7, 5))
-    plt.plot(orig_vals, cdf_orig, label="HDR original")
-    plt.plot(clean_vals, cdf_clean, label="HDR nettoyé")
-
-    plt.xlabel("DN (HDR)")
-    plt.ylabel("CDF")
-    plt.title("HDR – Fonction de distribution cumulée")
-    plt.legend()
-    plt.grid(True)
-    plt.show()
-
 def plot_rgb_histograms(rgb_original, rgb_clean, bins=256):
     bands = ["Red", "Green", "Blue"]
     colors = ["red", "green", "blue"]
@@ -283,19 +264,18 @@ def denoise_sdg_sat_images_with_panchro(panchro_path, rgb_path, output_directory
     out.mkdir(parents=True, exist_ok=True)
 
     save_image(final_rgb, out / "RGB_denoised.tif", rgb_transform, rgb_crs, 3)
-    save_image(hdr_clean, out / "HDR__denoised.tif", pan_transform, pan_crs, 1)
+    save_image(hdr_clean, out / "HDR_denoised.tif", pan_transform, pan_crs, 1)
     save_image(expanded_rgb, out / "RGB_mask.tif", rgb_transform, rgb_crs, 1)
 
     plot_hdr_histogram(hdr, hdr_clean)
-    #plot_hdr_cdf(hdr, hdr_clean)
     plot_rgb_histograms(rgb, final_rgb)
 
 
 denoise_sdg_sat_images_with_panchro(
-        #panchro_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B_LH.tif",
-        #rgb_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B_RGB.tif",
-        panchro_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B_LH.tif",
-        rgb_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B_RGB.tif",
+        panchro_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B_LH.tif",
+        rgb_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A/KX10_GIU_20231006_E5.97_N44.97_202300407305_L4A_B_RGB.tif",
+        #panchro_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B_LH.tif",
+        #rgb_path="D:/PROJETS/SCO_ORENOS/IMAGES/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A/KX10_GIU_20241215_E5.90_N46.99_202400134335_L4A_B_RGB.tif",
         output_directory='D:/PROJETS/SCO_ORENOS/IMAGES',
         #ze_path="D:/PROJETS/SCO_ORENOS/DATA/ze/dept_haute_savoie_tampon_1km.shp"
     )
